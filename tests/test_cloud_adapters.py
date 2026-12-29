@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from email.message import Message
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -110,6 +111,24 @@ class CloudAdapterTests(unittest.TestCase):
                 "SELECT used FROM quota_charges WHERE dimension='tokens' ORDER BY attempt"
             ).fetchall()
             self.assertEqual([row[0] for row in usage], [4224, 12])
+
+    def test_dropped_connection_falls_back_to_next_route(self):
+        for error in (ConnectionResetError("dropped"), IncompleteRead(b"partial")):
+            with self.subTest(error=type(error).__name__):
+                groq, openrouter = self.routes(self.groq, self.openrouter)
+                with patch("urllib.request.OpenerDirector.open",
+                           side_effect=[error, self.complete(openrouter.model)]), \
+                        controller(self.repo, routes=(groq, openrouter)) as app:
+                    pid = app.plan("demo", [], policy="zero-cost", privacy="public")
+                    # Clear the cooldown left by the previous error type.
+                    app.db.execute("DELETE FROM provider_state")
+                    app.run(pid)
+                    attempts = app.db.execute(
+                        """SELECT attempts.provider, attempts.status FROM attempts
+                           JOIN tasks ON tasks.id=attempts.task
+                           WHERE tasks.project=? ORDER BY attempts.id""", (pid,)).fetchall()
+                    self.assertEqual([tuple(row) for row in attempts],
+                                     [(groq.key, "TRANSIENT_FAILURE"), (openrouter.key, "COMMITTED")])
 
     def test_openrouter_in_band_auth_failure_falls_back_to_groq(self):
         self.openrouter["priority"] = 20
