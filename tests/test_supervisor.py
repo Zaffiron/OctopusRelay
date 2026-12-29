@@ -145,13 +145,16 @@ class SupervisedPlanTests(unittest.TestCase):
             self.assertFalse(self.rows(app, "SELECT 1 FROM events WHERE payload LIKE '%private words%'"))
 
     def test_repeated_malformed_proposals_stop_for_review(self):
-        supervisor = Supervisor(*[b"{}"] * 4)
+        supervisor = Supervisor(*[b"{}"] * 3, proposal())
         with self.app(self.route("bad", supervisor)) as app:
             pid = self.start(app)
             for _ in range(5):
                 app.run(pid)
             self.assertEqual(supervisor.planned, 3)
             self.assertEqual(self.rows(app, "SELECT kind,state FROM tasks"), [("plan", "NEEDS_REVIEW")])
+            app.retry(1)
+            app.run(pid)
+            self.assertEqual(supervisor.planned, 4)
 
     def test_kill_during_planning_leaves_one_accepted_plan(self):
         def kill():

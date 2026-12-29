@@ -1,6 +1,7 @@
 import fcntl
 import json
 import shlex
+import subprocess
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -21,11 +22,15 @@ from .supervisor import MAX_REJECTED_PROPOSALS, ProposalError, needs, parse_prop
 # Enough of a check's output to show with its commit. The checks table keeps all that came back.
 EVIDENCE_CHARACTERS = 2000
 OTHER_TASK_CHARACTERS = 120
+MAX_HINT_BYTES = 2000
 CODE_PLAN_RULES = (
     "The tasks are changes to the Git repository described below. Every task must leave the check "
     "command passing, so put new code and its tests in the same task. The controller runs the check "
     "itself: do not plan tasks that only run, review or commit something.",
 )
+
+
+HINT = "The person in charge says this about the task: "
 
 
 # Ways in which a worker's answer was wrong. Together they count towards one limit.
@@ -58,7 +63,7 @@ def mock_worker(task):
 
 @contextmanager
 def controller(directory, *, routes=(), clock=None, jitter=None, lease=True):
-    """Open the state of a repository. Running and planning need the lease, reading and pausing do not."""
+    """Open the state of a repository. Only running a project needs the lease."""
     repo = Repository(directory)
     state = repo.common / "relaymind"
     state.mkdir(mode=0o700, exist_ok=True)
@@ -181,6 +186,55 @@ class Controller:
             self.db.execute("UPDATE projects SET paused=? WHERE id=?", (paused, pid))
             event(self.db, pid, "PAUSED" if paused else "RESUMED")
 
+    def changes(self, pid):
+        """The accepted work of a project as one change, for a person to read."""
+        project = self.project(pid)
+        base, head = project["base"], self._project_head(project)
+        before, after = self.repo.files(base), self.repo.files(head)
+        return self.repo.diff(base, head, [path for path in after if after[path] != before.get(path)])
+
+    def merged(self, pid):
+        """Whether the current branch already holds everything that was accepted."""
+        return self.repo.contains("HEAD", self.repo.head(self.project(pid)["ref"]))
+
+    def merge(self, pid):
+        """Bring the accepted work into the person's current branch and files, or change nothing."""
+        head = self._project_head(self.project(pid))
+        if self.repo.git("status", "--porcelain", "--untracked-files=no"):
+            raise ValueError("The folder has changes that are not committed yet. Commit or undo them first")
+        try:
+            self.repo.git("merge", "--no-edit", "-q", head)
+        except subprocess.CalledProcessError as error:
+            reason = (error.stderr or error.stdout).decode(errors="replace").strip()
+            try:
+                self.repo.git("merge", "--abort")
+            except subprocess.CalledProcessError:
+                pass  # Git refused before it started, so there is nothing to undo.
+            else:
+                reason = "Your own files changed in the same places meanwhile"
+            raise ValueError(f"The result does not fit into your files. Nothing was changed. {reason}") from None
+
+    def retry(self, tid, hint=""):
+        """Give a task that stopped with NEEDS_REVIEW new tries, with a hint for the models if there is one."""
+        task = self.db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+        if not task:
+            raise ValueError("Unknown task")
+        if task["state"] != "NEEDS_REVIEW":
+            raise ValueError("Only a task that stopped after wrong answers can be tried again")
+        hint = hint.strip()
+        if len(hint.encode()) > MAX_HINT_BYTES:
+            raise ValueError(f"The hint is longer than {MAX_HINT_BYTES} bytes")
+        if CREDENTIAL_MARKER.search(hint):
+            raise ValueError("The hint looks like it contains a secret")
+        if hint and not self.project(task["project"])["coding"]:
+            raise ValueError("Only projects that change code can use a hint")
+        with transaction(self.db):
+            self.db.execute(
+                """UPDATE tasks SET hint=?, tries_after=(SELECT coalesce(max(id), 0) FROM attempts WHERE task=tasks.id)
+                   WHERE id=?""", (hint, tid))
+            self.transition(dict(task), "QUEUED", update_attempt=False, reason="tried_again")
+        return task["project"]
+
     def transition(self, task, state, *, attempt_status=None, update_attempt=True, **details):
         key = (task["id"], task["fence"])
         updated = self.db.execute(
@@ -280,8 +334,10 @@ class Controller:
 
     def _count(self, task, statuses):
         marks = ",".join("?" * len(statuses))
-        return self.db.execute(f"SELECT count(*) FROM attempts WHERE task=? AND status IN ({marks})",
-                               (task["id"], *statuses)).fetchone()[0]
+        return self.db.execute(
+            f"""SELECT count(*) FROM attempts WHERE task=? AND status IN ({marks})
+                AND id>(SELECT tries_after FROM tasks WHERE id=attempts.task)""",
+            (task["id"], *statuses)).fetchone()[0]
 
     def _reject(self, task, route, attempt, *, status, reason, limit, statuses=None):
         """Queue the task again after a wrong answer, or stop it for review at the limit."""
@@ -297,6 +353,8 @@ class Controller:
         others = [row[0] for row in self.db.execute(
             "SELECT objective FROM tasks WHERE project=? AND kind='work' AND state!='COMMITTED' AND id!=? ORDER BY id",
             (project["id"], task["id"]))]
+        if task["hint"]:
+            rules = [*rules, HINT + task["hint"]]
         if others:
             rules = [*rules, "Work that belongs to other tasks and is not part of this one:\n" + "\n".join(
                 f"- {objective[:OTHER_TASK_CHARACTERS]}" for objective in others)]
@@ -524,7 +582,8 @@ class Controller:
         if coding:
             self._require_reviewer(coding)
             context = Context(self.repo, self.repo.files(project["base"]), goal=project["goal"],
-                              task=project["goal"], check=shlex.join(coding.check), rules=[*CODE_PLAN_RULES, *coding.rules()])
+                              task=project["goal"], check=shlex.join(coding.check), rules=[
+                                  *CODE_PLAN_RULES, *coding.rules(), *([HINT + task["hint"]] if task["hint"] else [])])
 
         def request_for(route):
             room = route.context_bytes - len(task["objective"].encode()) - 2

@@ -165,6 +165,11 @@ class Router:
     def success(self, route):
         self.db.execute("DELETE FROM provider_state WHERE route=?", (route.key,))
 
+    def unpark(self, key):
+        """Let a route that was stopped for good answer again. A known waiting time stays in force."""
+        return self.db.execute("DELETE FROM provider_state WHERE route=? AND disabled_reason IS NOT NULL",
+                               (key,)).rowcount
+
     def failure(self, attempt, route, error):
         # A 429 refuses the request before any token is used. The request itself still counts.
         self.settle(attempt, {"tokens": 0} if error.status == 429 and not error.draft else None)

@@ -1,0 +1,4 @@
+# Windows would otherwise change the line ends, and Linux could not run these.
+*.sh text eol=lf
+*.command text eol=lf
+*.bat text eol=crlf

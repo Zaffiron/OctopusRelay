@@ -12,19 +12,30 @@
 <body>
 <header>
   <strong>Octopus Relay</strong>
-  <span id="repository"></span>
+  <label id="folder-choice" hidden>Folder <select id="folder"></select></label>
+  <button type="button" id="add-folder" class="link" hidden>Choose another folder</button>
   <nav aria-label="Pages">
     <button type="button" id="show-projects" aria-current="page">Projects</button>
     <button type="button" id="show-providers">AI services</button>
   </nav>
 </header>
+<p id="sandbox" class="note" hidden></p>
 <p id="problem" role="alert" hidden></p>
 <main>
-  <div id="projects">
-    <nav id="project-list" aria-label="Projects"></nav>
+  <div id="welcome" hidden>
+    <h1>Which project do you want to work on?</h1>
+    <p>Choose the folder of a project on this computer. Your files stay as they are until you merge the result yourself.</p>
+    <button type="button" id="first-folder" class="action">Choose a folder</button>
+  </div>
+  <div id="projects" hidden>
+    <div>
+      <button type="button" id="new-project" class="action plain" hidden>New project</button>
+      <nav id="project-list" aria-label="Projects"></nav>
+    </div>
     <article id="project"></article>
   </div>
   <div id="providers" hidden></div>
 </main>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 </body>
 </html>

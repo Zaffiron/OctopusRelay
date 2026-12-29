@@ -29,26 +29,39 @@ and the changed path. No AI, repository tests, shell commands from workers,
 or cloud requests are involved in offline projects. Keep secrets out of inputs. Objectives are
 stored in plaintext and committed to Git.
 
-## Dashboard
+## Open it with a double-click
 
-```sh
-python3 -m relaymind --repo /path/to/project dashboard --provider-config routes.json
-```
+| System | Double-click | First time |
+| --- | --- | --- |
+| Windows | `Octopus Relay.bat` | It runs in WSL, the Linux inside Windows, and says how to install that if it is missing |
+| Mac | `Octopus Relay.command` | If macOS refuses, allow it under System Settings, Privacy & Security, Open Anyway. AI models cannot change code on a Mac yet, because the sandbox needs Linux |
+| Linux | `Octopus Relay.command`, with "Run as a program" in its menu | |
 
-This prints an address. Open it in a browser on the same computer. The page shows:
+It opens a page in your browser. Keep the other window open while you use it. On Ubuntu and Debian, also
+inside WSL, it offers to install missing programs. Double-clicking again shows the page that is already open.
+Only the Linux start was tested, so tell us if another one fails.
 
-- **Projects:** the goal, the progress, the order of the tasks, who works on each and who
-  approved it, the accepted commits and the latest events. Buttons run, pause and resume a project.
-- **AI services:** for each route whether it is ready and why not, which data it may see, its reviewed terms, and
-  what is left of its quotas. These count the use in this repository only.
+On the page you can:
 
-The page updates every two seconds. A run started here waits for quotas by itself and ends when
-the dashboard stops, and the next run continues it. The configuration file is read again for every
-view and run, so changes to it need no restart. Projects are still created with `plan`.
+- **Choose a folder:** a Git repository on this computer, or a new empty one.
+- **Create a project:** say what should be done, how private it is, and which command tests the code.
+- **Follow it:** the progress, the order of the tasks, who works on each and who approved it. You can run, pause and resume it.
+- **Try a stopped task again**, with a hint that the AI models get to read.
+- **Read the result and put it into your files.** That merges it into the folder's current branch, and changes nothing if it does not fit.
+- **Manage AI services:** add, change, turn off or remove them, and see whether each is ready, which data it may see
+  and what is left of its quotas. These count the use in the chosen folder only. You confirm the free plan and the terms yourself, for 90 days at a time.
 
-The dashboard listens on `127.0.0.1` only. The address contains a new key at each start, without
-which it answers nothing but the empty page. That keeps out other websites and other users of the
-computer, so do not share the address. `--port` sets another port than 8765.
+In WSL, keep projects in your Linux home folder. Windows files are slower there and may not work.
+
+`python3 -m relaymind app` does the same as the double-click. `python3 -m relaymind --repo /path dashboard` shows
+one folder and opens no browser. `--provider-config PATH` uses your own file of services, and
+`--simulate-providers` pretends to have some.
+
+Folders, services and keys are kept in `~/.config/octopus-relay`, which only you can open. API keys are in
+`keys.json` as plain text and never go back to the page. A saved key goes before one in the environment.
+
+The page is served on `127.0.0.1` only and answers nothing without a key that is new at each start. That keeps out
+other websites and other users of the computer. The browser is opened with a code that works once.
 
 ## AI supervisor
 
@@ -108,7 +121,7 @@ For each task the controller:
 
 After three wrong changes, whether the check or the reviewer turned them down, the
 task stops with `NEEDS_REVIEW`. `status` then shows each of them with its revision and
-the reviewer's reasons.
+the reviewer's reasons. `retry <task> --hint "..."` gives the task three new tries, and the models read your hint.
 
 A worker can never change `.github`, other Git and CI settings, editor settings or
 agent instructions. Tests and test settings that existed before the project, such
@@ -204,8 +217,8 @@ the repository lease. A separate `pause` command ends the wait, and Ctrl-C
 leaves the pending task available for the next run. `BLOCKED` indicates that
 currently configured routes offer no known retry time, so the foreground
 command returns. Inspect `events` for the reasons. Access denials and
-429s with unknown reset times park the affected route persistently. Operator
-controls for clearing those conditions are pending.
+429s with unknown reset times park the affected route persistently. "Use it again" on
+the page clears that once you solved the cause.
 
 ## Groq, OpenRouter and local models
 

@@ -93,7 +93,14 @@ PRAGMA user_version=6;
 """
 
 
-VERSION = 6
+MIGRATION_7 = """
+ALTER TABLE tasks ADD COLUMN hint TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN tries_after INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version=7;
+"""
+
+
+VERSION = 7
 
 
 def connect(path):
@@ -121,6 +128,9 @@ def connect(path):
         version = 5
     if version == 5:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_6 + "COMMIT;")
+        version = 6
+    if version == 6:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_7 + "COMMIT;")
     elif version != VERSION:
         raise ValueError("Unsupported database version")
     return db
