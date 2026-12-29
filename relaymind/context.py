@@ -37,6 +37,10 @@ def without_secrets(text):
                      for line in text.split("\n"))
 
 
+def looks_secret(path, body):
+    return bool(SECRET_NAME.search(path) or CREDENTIAL_KEYS.search(path) or SECRET_VALUE.search(body))
+
+
 def _tail(text, characters):
     return text if len(text) <= characters else "[start cut off]\n" + text[-characters:]
 
@@ -76,7 +80,7 @@ class Context:
                 continue
             if "\0" in body:
                 continue
-            if SECRET_VALUE.search(body) or CREDENTIAL_KEYS.search(path):
+            if looks_secret(path, body):
                 self.withheld.append(path)
                 continue
             name = path.rpartition("/")[2]

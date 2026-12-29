@@ -94,6 +94,8 @@ def load_cloud_routes(path):
             raise ValueError(f"Invalid provider review at entry {index}. {error}") from None
         except (KeyError, TypeError, AttributeError, OverflowError):
             raise ValueError(f"Invalid provider review at entry {index}") from None
-    if len({route.provider for route in routes}) != len(routes):
-        raise ValueError("Configure at most one route per provider")
+    # Groq limits each model by itself. OpenRouter's free limit covers all free models of an account
+    # together, which separate quotas per route cannot express.
+    if sum(route.provider == "openrouter" for route in routes) > 1:
+        raise ValueError("Configure at most one OpenRouter route")
     return routes

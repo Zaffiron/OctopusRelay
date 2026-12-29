@@ -80,6 +80,8 @@ def main():
                       help="with --check, only this folder or file may change")
     plan.add_argument("--edit-tests", action="store_true",
                       help="with --check, existing tests and test settings may change too")
+    plan.add_argument("--no-review", action="store_true",
+                      help="with --check, accept changes without the approval of a second model")
     plan.add_argument("--read-only", action="append", default=[], metavar="PATH",
                       help="with --check, also show this path to the command")
     for name in ("run", "pause", "resume", "status", "events"):
@@ -120,11 +122,12 @@ def main():
                 print(json.dumps([dict(row) for row in rows], indent=2))
                 return
             if args.command == "plan":
-                if args.check is None and (args.allow or args.edit_tests or args.read_only):
-                    raise ValueError("--allow, --edit-tests and --read-only need --check")
+                if args.check is None and (args.allow or args.edit_tests or args.no_review or args.read_only):
+                    raise ValueError("--allow, --edit-tests, --no-review and --read-only need --check")
                 coding = None if args.check is None else Coding(
                     shlex.split(args.check), [str(Path(path).absolute()) for path in args.read_only],
-                    [str(PurePosixPath(path)) for path in args.allow], args.edit_tests)
+                    [str(PurePosixPath(path)) for path in args.allow], args.edit_tests,
+                    not args.no_review)
                 pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy, coding=coding,
                                supervise=args.routing == "zero-cost" and not args.step)
             else:
@@ -142,6 +145,9 @@ def main():
                 (pid,),
             )
             result = [dict(row) for row in tasks]
+            for task in result:
+                if task["state"] == "NEEDS_REVIEW":
+                    task["rejected"] = app.rejected(task["id"])
             accepted = app.db.execute(
                 "SELECT version,supervisor,proposal FROM plans WHERE project=? ORDER BY version DESC", (pid,)
             ).fetchone()

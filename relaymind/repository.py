@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
+# More than Git's 3. A reviewer that could not see an import just above the change called it missing.
+DIFF_CONTEXT_LINES = 10
+
 
 @dataclass(frozen=True)
 class File:
@@ -100,6 +103,16 @@ class Repository:
             mode, _, blob, size = details.decode().split()
             files[os.fsdecode(name)] = File(mode, blob, 0 if size == "-" else int(size))
         return files
+
+    def diff(self, base, revision, paths):
+        """Return the change to some files as text, without running configured diff programs."""
+        if not paths:
+            return ""
+        return subprocess.run(
+            ["git", "--literal-pathspecs", "diff-tree", f"-U{DIFF_CONTEXT_LINES}", "-r", "--text",
+             "--no-ext-diff", "--no-textconv", "--no-color", base, revision, "--", *paths],
+            cwd=self.directory, env=self._environment(), capture_output=True, check=True,
+        ).stdout.decode(errors="replace")
 
     def read(self, files, paths):
         """Yield (path, bytes) for some of the given files."""

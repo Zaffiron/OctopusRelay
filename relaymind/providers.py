@@ -21,7 +21,7 @@ CREDENTIAL_MARKER = re.compile(
 class Request:
     objective: str
     classification: str
-    kind: str = "work"  # "plan" asks for tasks, "code" for file changes, "work" for the objective itself.
+    kind: str = "work"  # "plan" asks for tasks, "code" for file changes, "review" for a verdict on one, "work" for the text.
     context: str = ""  # Repository material, already cleared of files that look like secrets.
 
     @property

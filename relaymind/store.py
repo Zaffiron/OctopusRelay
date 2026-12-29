@@ -73,6 +73,17 @@ PRAGMA user_version=4;
 """
 
 
+MIGRATION_5 = """
+ALTER TABLE checks ADD COLUMN manifest_hash TEXT;
+CREATE TABLE reviews(
+    attempt INTEGER PRIMARY KEY REFERENCES attempts, candidate INTEGER NOT NULL REFERENCES attempts,
+    review TEXT NOT NULL
+);
+CREATE INDEX review_of ON reviews(candidate);
+PRAGMA user_version=5;
+"""
+
+
 def connect(path):
     db = sqlite3.connect(path, isolation_level=None)
     db.row_factory = sqlite3.Row
@@ -91,7 +102,10 @@ def connect(path):
         version = 3
     if version == 3:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_4 + "COMMIT;")
-    elif version != 4:
+        version = 4
+    if version == 4:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_5 + "COMMIT;")
+    elif version != 5:
         raise ValueError("Unsupported database version")
     return db
 

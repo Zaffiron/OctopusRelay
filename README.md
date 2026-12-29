@@ -79,17 +79,23 @@ For each task the controller:
 3. Accepts edits only in a strict format: exact text to replace, or a whole file.
    Deleting and renaming files is not supported.
 4. Builds a commit from the edits and runs your check on it in the sandbox. If it
-   passes, the commit goes on the project's own ref. Your branch, index and
+   fails, the reason and the end of its output go into the next request.
+5. Asks a [second model](#review-by-a-second-model) to review a change that passed.
+   If it finds a problem, that goes into the next request as well.
+6. Puts the approved commit on the project's own ref. Your branch, index and
    working files stay as they are.
-5. Otherwise sends the reason and the end of the test output with the next
-   request. After three wrong answers the task stops with `NEEDS_REVIEW`.
+
+After three wrong changes, whether the check or the reviewer turned them down, the
+task stops with `NEEDS_REVIEW`. `status` then shows each of them with its revision and
+the reviewer's reasons.
 
 A worker can never change `.github`, other Git and CI settings, editor settings or
 agent instructions. Tests and test settings that existed before the project, such
 as `tests/`, `package.json` or `conftest.py`, are protected too, because changing them
 could fake a pass. `--edit-tests` lifts that. `--allow PATH` limits changes to a
 folder or file, and `--read-only PATH` shows the check one more path. Read the result
-before you merge it: a passing check only proves what the check tests.
+before you merge it: a passing check only proves what the check tests, and a reviewer
+can be wrong.
 
 ```sh
 git log -p HEAD..refs/relaymind/<uuid>     # "ref" in the output of status
@@ -99,6 +105,26 @@ git merge refs/relaymind/<uuid>
 `run --simulate-providers` tries all this without AI: it writes the objective to
 `relaymind-simulated.txt`. Try it with a check such as
 `--check "test -f relaymind-simulated.txt"`.
+
+### Review by a second model
+
+A change needs the approval of a model other than the one that wrote it. The same
+model at another provider does not count. So configure routes with at least two
+different models, for example two Groq models. With fewer, `run` stops with an error
+before it spends a request. `--no-review` leaves the review out.
+
+- The reviewer gets the task, the changes, the end of the check's output and the
+  matching files. The privacy, price and quota rules are those of any other request.
+  Files that look like they hold secrets are left out, and the reviewer is told how many.
+- The check stays decisive. A review can turn down a change that passed, and can never
+  accept one that failed.
+- If no reviewer is available, the task waits. The checked change is kept, also after a
+  restart, and is not written or checked again.
+- An answer that is not a clear verdict never counts as approval. After three of those the
+  task stops with `NEEDS_REVIEW`.
+- A review costs at least one more request per task.
+- Reviewers miss faults and raise false alarms. Give the stronger model a lower priority, so that
+  it usually reviews and the other one writes.
 
 ## Zero-cost routing simulation
 
@@ -125,7 +151,7 @@ adapter.
 
 The SQLite ledger reserves capacity before dispatch and reconciles actual usage
 when reported. Quotas are rolling windows scoped to a route within a repository,
-with one configured route per provider. Interrupted requests consume their
+with one account per provider. Interrupted requests consume their
 estimated usage conservatively. A request refused with a 429 counts as a request but
 uses no tokens. Partial provider output stays in local SQLite
 as a bounded draft and stays outside checkpoints and events.
@@ -209,7 +235,9 @@ Replace them only after verifying the actual route. To configure Groq, use
   can take over 2,000 tokens, and an answer that is cut off counts as a wrong one. A request reserves
   about 1,500 tokens more for its instructions. If that exceeds a per-minute token
   quota, set the daily quota instead and let the provider's 429 pace the requests.
-- Use one entry per provider. Larger priority values are preferred. Set quotas
+- Groq may have several entries, one per model, because it counts each model's limits
+  separately (seen in its response headers on 2026-12-29). OpenRouter may have one, because
+  its free models share a limit. Use one account per provider. Larger priority values are preferred. Set quotas
   conservatively for the account's other usage. Set the prompt token limit to
   a verified upper bound for the allowed input bytes, including the system
   message and chat framing. The adapter reserves that bound plus the configured
@@ -230,6 +258,14 @@ commit. The result still had faults: the task that asked for more tests was acce
 any, and the cart and the receipt round one total differently. A check catches only
 what it tests, so give it good tests and review the result. OpenRouter answered every
 request with a 429, so a live project across two providers is still to be shown.
+
+Live reviews on the same day, with `openai/gpt-oss-20b` and `openai/gpt-oss-120b` taking turns
+as writer and reviewer: a new run of the demo completed 3 tasks, each approved by the other
+model. Because nothing was rejected there, both models were also given the 4 changes that the first
+run had accepted. The 120b model rejected all 4. The 20b model rejected 2, got a 429 for one, and
+approved the last at first but rejected it when asked again with clearer instructions. Both named
+the rounding fault. Neither said that the requested tests were missing. Both wrongly called an
+import missing until the request showed more lines around each change. The sample is small.
 
 Live status on 2026-12-29, with free accounts and public text: Groq planned and
 completed projects. OpenRouter accepted the key, but the only free text model with

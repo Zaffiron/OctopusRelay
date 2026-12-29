@@ -26,13 +26,15 @@ class SimulatedProvider:
                 "changes": [{"path": "relaymind-simulated.txt", "find": "", "replace": request.objective + "\n"}],
                 "summary": "The simulator writes the objective to a file", "unresolved": [],
             }).encode())
+        if request.kind == "review":
+            return Result(b'{"verdict": "approve", "problems": [], "summary": "Simulated"}')
         return Result((request.objective + "\n").encode())
 
 
 def simulated_routes():
     return [
         Route(
-            provider=provider, account="local", model="echo",
+            provider=provider, account="local", model=model,
             adapter=SimulatedProvider(rate_limited=rate_limited),
             quotas={"requests": Quota(10, 60)}, priority=priority,
             review=PolicyEvidence(
@@ -41,8 +43,10 @@ def simulated_routes():
                 region="local", deletion="no provider copies",
                 approved_classification="confidential",
             ),
-            free_models=frozenset({"echo"}), pricing_reference="Local simulation",
+            free_models=frozenset({model}), pricing_reference="Local simulation",
             free_until=float("inf"), paid_fallback=False, enabled=True,
         )
-        for provider, rate_limited, priority in (("sim-primary", True, 10), ("sim-backup", False, 0))
+        for provider, model, rate_limited, priority in (
+            ("sim-primary", "echo", True, 10), ("sim-backup", "echo", False, 0),
+            ("sim-reviewer", "echo-reviewer", False, -10))
     ]

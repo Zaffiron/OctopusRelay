@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .changes import CODE_MESSAGE, CODE_SCHEMA
 from .providers import ProviderError, Result, RouteSafetyError
+from .review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from .supervisor import PLAN_MESSAGE, PLAN_SCHEMA
 
 MAX_RESPONSE_BYTES = 1_048_576
@@ -19,7 +20,8 @@ SYSTEM_MESSAGE = (
     "Output the text only, with no markup or explanation."
 )
 # Requests that ask for JSON, by kind: the instructions and the shape of the answer.
-STRUCTURED = {"plan": (PLAN_MESSAGE, PLAN_SCHEMA), "code": (CODE_MESSAGE, CODE_SCHEMA)}
+STRUCTURED = {"plan": (PLAN_MESSAGE, PLAN_SCHEMA), "code": (CODE_MESSAGE, CODE_SCHEMA),
+              "review": (REVIEW_MESSAGE, REVIEW_SCHEMA)}
 
 
 def response_format(kind, plan_format):
@@ -33,8 +35,8 @@ def response_format(kind, plan_format):
 # reviewed prompt limit.
 OVERHEAD = {kind: len(message.encode()) + len(json.dumps(response_format(kind, "json_schema")))
             for kind, (message, _) in STRUCTURED.items()}
-# Writing code takes longer than the short answers of other requests.
-TIMEOUT_SECONDS = {"code": 180}
+# Writing and judging code takes longer than the short answers of other requests.
+TIMEOUT_SECONDS = {"code": 180, "review": 180}
 # OpenRouter's longest limit is one day. A later reset time is not credible.
 MAX_RESET_SECONDS = 2 * 86400
 

@@ -16,6 +16,7 @@ from relaymind.cloud_adapters import OVERHEAD, RejectRedirects, retry_after
 from relaymind.cloud_config import load_cloud_routes
 from relaymind.controller import controller
 from relaymind.providers import ProviderError, Request
+from relaymind.review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from relaymind.supervisor import PLAN_SCHEMA
 
 
@@ -162,18 +163,24 @@ class CloudAdapterTests(unittest.TestCase):
                             route.adapter.invoke(route.model, Request("x", "public", kind))
                         self.assertEqual(caught.exception.status, 400)
 
-    def test_code_request_carries_instructions_context_and_shape(self):
+    def test_code_and_review_requests_carry_instructions_context_and_shape(self):
         self.openrouter["plan_format"] = "json_schema"
         route, = self.routes(self.openrouter)
-        with patch("urllib.request.OpenerDirector.open",
-                   return_value=self.complete(route.model, content="{}")) as send:
-            request = Request("task", "public", "code", "repository")
-            self.assertEqual(route.adapter.invoke(route.model, request).output, b"{}")
-            self.assertEqual(route.adapter.estimate_usage(request)["tokens"], 4224 + OVERHEAD["code"])
-        payload = json.loads(send.call_args.args[0].data)
-        self.assertEqual([m["content"] for m in payload["messages"]], [CODE_MESSAGE, "task\n\nrepository"])
-        self.assertEqual(payload["response_format"]["json_schema"]["schema"], CODE_SCHEMA)
-        self.assertEqual(send.call_args.kwargs["timeout"], 180)
+        for kind, message, schema in (("code", CODE_MESSAGE, CODE_SCHEMA), ("review", REVIEW_MESSAGE, REVIEW_SCHEMA)):
+            with self.subTest(kind), patch("urllib.request.OpenerDirector.open",
+                                           return_value=self.complete(route.model, content="{}")) as send:
+                request = Request("task", "public", kind, "repository")
+                self.assertEqual(route.adapter.invoke(route.model, request).output, b"{}")
+                self.assertEqual(route.adapter.estimate_usage(request)["tokens"], 4224 + OVERHEAD[kind])
+                payload = json.loads(send.call_args.args[0].data)
+                self.assertEqual([m["content"] for m in payload["messages"]], [message, "task\n\nrepository"])
+                self.assertEqual(payload["response_format"]["json_schema"]["schema"], schema)
+                self.assertEqual(send.call_args.kwargs["timeout"], 180)
+
+    def test_two_groq_models_but_one_openrouter_model(self):
+        self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)
+        with self.assertRaisesRegex(ValueError, "one OpenRouter route"):
+            self.routes(self.openrouter, {**self.openrouter, "model": "example/other:free"})
 
     def test_worker_text_must_match_apart_from_final_newline(self):
         route, = self.routes(self.groq)

@@ -8,9 +8,10 @@ from pathlib import PurePosixPath
 
 from . import sandbox
 from .changes import MAX_REJECTED_CHANGES, ChangeError, apply_changes, parse_answer
-from .context import Context
+from .context import Context, looks_secret, without_secrets
 from .providers import CLASSIFICATIONS, CREDENTIAL_MARKER, ProviderError, Request
 from .repository import Repository
+from .review import MAX_INVALID_REVIEWS, ReviewError, as_feedback, model_name, parse_review
 from .routing import Router
 from .store import connect, event, transaction
 from .supervisor import MAX_REJECTED_PROPOSALS, ProposalError, parse_proposal
@@ -25,6 +26,10 @@ CODE_PLAN_RULES = (
 )
 
 
+# Ways in which a worker's answer was wrong. Together they count towards one limit.
+WRONG_CHANGE = ("INVALID_CHANGE", "CHECK_FAILED", "REVIEW_REJECTED")
+
+
 @dataclass(frozen=True)
 class Coding:
     """How the operator lets workers change the code. Stored with the project."""
@@ -33,6 +38,7 @@ class Coding:
     read_only: list = field(default_factory=list)  # More host paths that the check may read.
     allowed: list = field(default_factory=list)  # Folders or files that may change. Empty means all.
     edit_tests: bool = False  # Whether tests and test settings from before the project may change.
+    review: bool = False  # Whether a different model must approve a change that passed the check.
 
     def rules(self):
         rules = []
@@ -184,11 +190,11 @@ class Controller:
             self.transition(task, "VALIDATING")
         self.prepare(task, base, output)
 
-    def dispatch(self, task, request_for, excluded):
+    def dispatch(self, task, request_for, excluded, barred=()):
         """Return (route, attempt, output) from the first route that answers, or None once parked."""
         while True:
             with transaction(self.db):
-                admission, deadline = self.router.select(task, request_for, excluded)
+                admission, deadline = self.router.select(task, request_for, excluded, barred)
                 if admission is None:
                     state = "RETRY_WAIT" if deadline is not None else "BLOCKED"
                     self.transition(task, state, update_attempt=False, retry_at=deadline,
@@ -224,85 +230,184 @@ class Controller:
         if answer:
             self.prepare(task, base, answer[2])
 
-    def _reject(self, task, route, attempt, output, *, status, reason, limit):
-        """Keep a wrong answer as a draft. Queue the task again, or stop it for review at the limit."""
+    def _keep_draft(self, attempt, output):
         self.db.execute("INSERT INTO provider_drafts VALUES(?,?)", (attempt, output[:65536]))
-        rejected = 1 + self.db.execute(
-            "SELECT count(*) FROM attempts WHERE task=? AND status IN ('INVALID_PROPOSAL','INVALID_CHANGE','CHECK_FAILED')",
-            (task["id"],),
-        ).fetchone()[0]
+
+    def _count(self, task, statuses):
+        marks = ",".join("?" * len(statuses))
+        return self.db.execute(f"SELECT count(*) FROM attempts WHERE task=? AND status IN ({marks})",
+                               (task["id"], *statuses)).fetchone()[0]
+
+    def _reject(self, task, route, attempt, *, status, reason, limit, statuses=None):
+        """Queue the task again after a wrong answer, or stop it for review at the limit."""
+        rejected = 1 + self._count(task, statuses or (status,))
         self.transition(task, "QUEUED" if rejected < limit else "NEEDS_REVIEW", attempt_status=status,
                         reason=reason, provider=route.key, attempt=attempt)
 
-    def _coding_context(self, task, base, project, coding):
-        files = self.repo.files(base)
+    def _coding_context(self, task, revision, project, coding, *, hint="", rules=()):
+        files = self.repo.files(revision)
         done = [row[0] for row in self.db.execute(
             "SELECT objective FROM tasks WHERE project=? AND kind='work' AND state='COMMITTED' ORDER BY id",
             (project["id"],))]
-        context = Context(self.repo, files, goal=project["goal"], task=task["objective"],
-                          acceptance=task["acceptance"], check=shlex.join(coding.check), done=done, rules=coding.rules())
+        context = Context(self.repo, files, goal=project["goal"], task=task["objective"] + hint,
+                          acceptance=task["acceptance"], check=shlex.join(coding.check), done=done, rules=rules)
         if context.withheld:
             with transaction(self.db):
                 event(self.db, project["id"], "FILES_WITHHELD", task=task["id"], reason="looks_like_a_secret",
                       count=len(context.withheld), paths=context.withheld[:20])
-        # After a restart, continue from the last wrong answer instead of repeating it.
-        last = self.db.execute(
-            """SELECT checks.output, provider_drafts.body FROM attempts
-               JOIN checks ON checks.attempt=attempts.id JOIN provider_drafts ON provider_drafts.attempt=attempts.id
-               WHERE attempts.task=? ORDER BY attempts.id DESC LIMIT 1""", (task["id"],)).fetchone()
-        if last:
-            context.reject(last["output"].decode(errors="replace"), last["body"].decode(errors="replace"))
         return files, context
 
-    def execute_code(self, task, base, project, coding):
-        """Ask for a change, build it on base and accept it when the check passes in the sandbox."""
-        # Find out before spending a request whether the sandbox works here at all.
-        sandbox.run(self.repo, base, ["true"], read_only=coding.read_only)
-        files, context = self._coding_context(task, base, project, coding)
-        # Workers may correct tests that they added themselves, but not the operator's.
-        protected = () if coding.edit_tests else self.repo.files(project["base"])
-        excluded = set()
-
+    def _code_request(self, task, project, kind, context):
         def request_for(route):
             room = route.context_bytes - len(task["objective"].encode()) - 2
-            return Request(task["objective"], project["privacy"], "code", context.text(room))
+            return Request(task["objective"], project["privacy"], kind, context.text(room))
+        return request_for
 
-        while answer := self.dispatch(task, request_for, excluded):
-            route, attempt, output = answer
-            outcome = revision = None
-            try:
-                contents = apply_changes(
-                    parse_answer(output), files, lambda path: next(self.repo.read(files, [path]))[1],
-                    allowed=coding.allowed, protected=protected)
-                revision, digest = self.repo.commit(base, task, contents)
-                outcome = sandbox.run(self.repo, revision, coding.check, read_only=coding.read_only)
-                result = (outcome.status, outcome.exit_code, outcome.seconds, outcome.output)
-                feedback = f"The check ended with: {outcome.status}. Its output ends with:\n" \
-                           + outcome.output.decode(errors="replace")
-            except sandbox.SandboxError:
-                raise  # Not the worker's fault. The next run asks again.
-            except ChangeError as error:
-                feedback = error.detail or str(error)
-                result = (str(error), None, None, feedback.encode())
-            with transaction(self.db):
-                self.db.execute("INSERT INTO checks VALUES(?,?,?,?,?,?)", (attempt, revision, *result))
-                if outcome and outcome.status == "passed":
-                    evidence = json.dumps({
-                        "check": shlex.join(coding.check), "seconds": outcome.seconds,
-                        "output": outcome.output.decode(errors="replace")[-EVIDENCE_CHARACTERS:]})
-                    self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?)",
-                                    (task["id"], base, revision, digest, evidence))
-                    self.transition(task, "PREPARED", revision=revision)
-                    return
-                self._reject(task, route, attempt, output, limit=MAX_REJECTED_CHANGES,
-                             status="CHECK_FAILED" if outcome else "INVALID_CHANGE", reason=result[0])
-            if task["state"] == "NEEDS_REVIEW":
+    def _require_reviewer(self, coding):
+        models = {model_name(route.model) for route in self.router.routes if route.enabled}
+        if coding.review and len(models) < 2:
+            raise ValueError("Reviews need a second model. Configure a route with a different model, "
+                             "or plan the project with --no-review")
+
+    def execute_code(self, task, base, project, coding):
+        """Ask for a change, check it in the sandbox and, if the project wants it, have it reviewed.
+
+        A change that waits for its review is an attempt with status CHECKED, so it survives a restart.
+        """
+        self._require_reviewer(coding)
+        # Find out before spending a request whether the sandbox works here at all.
+        sandbox.run(self.repo, base, ["true"], read_only=coding.read_only)
+        excluded = set()
+        while task["state"] in ("QUEUED", "RETRY_WAIT", "BLOCKED"):
+            candidate = self.db.execute(
+                """SELECT attempts.id, attempts.provider, checks.* FROM attempts
+                   JOIN checks ON checks.attempt=attempts.id
+                   WHERE attempts.task=? AND attempts.status='CHECKED' ORDER BY attempts.id DESC LIMIT 1""",
+                (task["id"],)).fetchone()
+            step = self._review_change if candidate else self._write_change
+            if not step(task, base, project, coding, excluded, candidate):
                 return
-            context.reject(feedback, output.decode(errors="replace"))
+
+    def _write_change(self, task, base, project, coding, excluded, _candidate):
+        files, context = self._coding_context(task, base, project, coding, rules=coding.rules())
+        self._add_feedback(task, context)
+        answer = self.dispatch(task, self._code_request(task, project, "code", context), excluded)
+        if not answer:
+            return False
+        route, attempt, output = answer
+        # Workers may correct tests that they added themselves, but not the operator's.
+        protected = () if coding.edit_tests else self.repo.files(project["base"])
+        outcome = revision = digest = None
+        try:
+            contents = apply_changes(
+                parse_answer(output), files, lambda path: next(self.repo.read(files, [path]))[1],
+                allowed=coding.allowed, protected=protected)
+            revision, digest = self.repo.commit(base, task, contents)
+            outcome = sandbox.run(self.repo, revision, coding.check, read_only=coding.read_only)
+            result = (outcome.status, outcome.exit_code, outcome.seconds, outcome.output)
+        except sandbox.SandboxError:
+            raise  # Not the worker's fault. The next run asks again.
+        except ChangeError as error:
+            result = (str(error), None, None, (error.detail or str(error)).encode())
+        with transaction(self.db):
+            self.db.execute(
+                """INSERT INTO checks(attempt,revision,status,exit_code,seconds,output,manifest_hash)
+                   VALUES(?,?,?,?,?,?,?)""", (attempt, revision, *result, digest))
+            self._keep_draft(attempt, output)
+            if not outcome or outcome.status != "passed":
+                self._reject(task, route, attempt, status="CHECK_FAILED" if outcome else "INVALID_CHANGE",
+                             reason=result[0], limit=MAX_REJECTED_CHANGES, statuses=WRONG_CHANGE)
+            elif coding.review:
+                self.transition(task, "QUEUED", attempt_status="CHECKED", reason="waiting_for_review",
+                                provider=route.key, attempt=attempt, revision=revision)
+            else:
+                self._accept_change(task, base, coding, attempt)
+        return True
+
+    def _add_feedback(self, task, context):
+        """Show the next worker the last wrong answer, also after a restart."""
+        last = self.db.execute(
+            """SELECT checks.status, checks.output, provider_drafts.body, reviews.review FROM attempts
+               JOIN checks ON checks.attempt=attempts.id JOIN provider_drafts ON provider_drafts.attempt=attempts.id
+               LEFT JOIN reviews ON reviews.candidate=attempts.id
+               WHERE attempts.task=? AND attempts.status IN ('INVALID_CHANGE','CHECK_FAILED','REVIEW_REJECTED')
+               ORDER BY attempts.id DESC LIMIT 1""", (task["id"],)).fetchone()
+        if not last:
+            return
+        problem = as_feedback(json.loads(last["review"])) if last["review"] else \
+            f"Result: {last['status']}. Details, or the end of the check's output:\n" \
+            + last["output"].decode(errors="replace")
+        context.reject(problem, last["body"].decode(errors="replace"))
+
+    def rejected(self, tid):
+        """What happened to each wrong change of a task, for the person who has to step in."""
+        rows = self.db.execute(
+            """SELECT attempts.status, provider, checks.status AS result, checks.revision, review FROM attempts
+               JOIN checks ON checks.attempt=attempts.id LEFT JOIN reviews ON reviews.candidate=attempts.id
+               WHERE task=? AND attempts.status!='COMMITTED' ORDER BY attempts.id""", (tid,))
+        return [{**row, "review": json.loads(row["review"]) if row["review"] else None} for row in rows]
+
+    def _review_change(self, task, base, project, coding, excluded, candidate):
+        before, after = self.repo.files(base), self.repo.files(candidate["revision"])
+        changed = [path for path in after if after[path] != before.get(path)]
+        # The diff also quotes what a file held before, so both versions must be fit to send.
+        secret = {path for files in (before, after)
+                  for path, body in self.repo.read(files, [path for path in changed if path in files])
+                  if looks_secret(path, body.decode(errors="replace"))}
+        diff = self.repo.diff(base, candidate["revision"], [path for path in changed if path not in secret])
+        if secret:
+            diff += f"\n[{len(secret)} changed files are not shown, because they look like they hold secrets]"
+        _, context = self._coding_context(
+            task, candidate["revision"], project, coding, hint="\n" + "\n".join(changed),
+            rules=[*coding.rules(), "The files below already contain the change.",
+                   "The check passed. Its output ends with:\n" + without_secrets(
+                       candidate["output"].decode(errors="replace")[-500:]),
+                   "=== The change to review ===\n" + without_secrets(diff) + "\n=== End of the change ==="])
+        # A model tends to miss its own mistakes, also when another provider runs it.
+        author = model_name(candidate["provider"].split("/", 2)[2])
+        barred = {route.key for route in self.router.routes if model_name(route.model) == author}
+        answer = self.dispatch(task, self._code_request(task, project, "review", context), excluded, barred)
+        if not answer:
+            return False
+        route, attempt, output = answer
+        try:
+            review = parse_review(output)
+        except ReviewError as error:
+            with transaction(self.db):
+                self._keep_draft(attempt, output)
+                self._reject(task, route, attempt, status="INVALID_REVIEW", reason=str(error),
+                             limit=MAX_INVALID_REVIEWS)
+            return True
+        with transaction(self.db):
+            self.db.execute("INSERT INTO reviews VALUES(?,?,?)", (attempt, candidate["id"], json.dumps(review)))
+            if review["verdict"] == "approve":
+                self._accept_change(task, base, coding, candidate["id"], reviewer=route.key, review=review)
+                return True
+            rejected = 1 + self._count(task, WRONG_CHANGE)
+            self.db.execute("UPDATE attempts SET status='REVIEW_REJECTED' WHERE id=?", (candidate["id"],))
+            self.transition(task, "QUEUED" if rejected < MAX_REJECTED_CHANGES else "NEEDS_REVIEW",
+                            attempt_status="REVIEWED", reason="review_rejected", provider=route.key,
+                            attempt=attempt, revision=candidate["revision"])
+        return True
+
+    def _accept_change(self, task, base, coding, author, *, reviewer=None, review=None):
+        check = self.db.execute(
+            "SELECT checks.*, provider FROM checks JOIN attempts ON attempts.id=attempt WHERE attempt=?",
+            (author,)).fetchone()
+        evidence = {"check": shlex.join(coding.check), "seconds": check["seconds"],
+                    "output": check["output"].decode(errors="replace")[-EVIDENCE_CHARACTERS:],
+                    "author": check["provider"], "reviewer": reviewer}
+        if review:
+            evidence["review"] = review["summary"]
+        self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?)",
+                        (task["id"], base, check["revision"], check["manifest_hash"], json.dumps(evidence)))
+        self.transition(task, "PREPARED", revision=check["revision"],
+                        attempt_status="REVIEWED" if reviewer else None)
 
     def supervise(self, task, project, coding):
         context = None
         if coding:
+            self._require_reviewer(coding)
             context = Context(self.repo, self.repo.files(project["base"]), goal=project["goal"],
                               task=project["goal"], check=shlex.join(coding.check), rules=[*CODE_PLAN_RULES, *coding.rules()])
 
@@ -318,7 +423,8 @@ class Controller:
             except ProposalError as error:
                 excluded.add(route.key)
                 with transaction(self.db):
-                    self._reject(task, route, attempt, output, limit=MAX_REJECTED_PROPOSALS,
+                    self._keep_draft(attempt, output)
+                    self._reject(task, route, attempt, limit=MAX_REJECTED_PROPOSALS,
                                  status="INVALID_PROPOSAL", reason=str(error))
                 if task["state"] == "NEEDS_REVIEW":
                     return
@@ -351,8 +457,11 @@ class Controller:
             self.repo.advance(ref, cp["base"], cp["revision"])
         if not self.repo.contains(ref, cp["revision"]):
             raise ValueError("Checkpoint conflict. Inspect the project ref before retrying")
+        author = self.db.execute("SELECT max(attempt) FROM checks WHERE revision=?", (cp["revision"],)).fetchone()[0]
         with transaction(self.db):
-            self.transition(task, "COMMITTED", revision=cp["revision"])
+            # After a review, the task's latest attempt is the reviewer's. The commit is the author's.
+            self.transition(task, "COMMITTED", update_attempt=author is None, revision=cp["revision"])
+            self.db.execute("UPDATE attempts SET status='COMMITTED' WHERE id=?", (author,))
 
     def requeue_interrupted(self, task):
         if task["state"] in ("LEASED", "RUNNING", "VALIDATING"):

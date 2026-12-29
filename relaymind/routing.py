@@ -23,9 +23,11 @@ class Router:
         self.clock = clock
         self.jitter = jitter
         routes = tuple(routes)
-        # Account-wide quotas cannot be inferred from independent model limits.
-        if len({r.provider for r in routes}) != len(routes):
-            raise ValueError("Configure at most one route per provider")
+        if len({r.key for r in routes}) != len(routes):
+            raise ValueError("Configure each model of a provider once")
+        # Several accounts at one provider would be a way around its limits.
+        if len({(r.provider, r.account) for r in routes}) != len({r.provider for r in routes}):
+            raise ValueError("Configure at most one account per provider")
         if any(not value or "/" in value
                for route in routes for value in (route.provider, route.account)):
             raise ValueError("Provider and account identifiers must be nonempty and contain no slash")
@@ -33,8 +35,11 @@ class Router:
             raise ValueError("Routes require an explicit model")
         self.routes = sorted(routes, key=lambda route: (-route.priority, route.key))
 
-    def select(self, task, request_for, excluded):
-        """request_for(route) builds the request, because routes accept different amounts of context."""
+    def select(self, task, request_for, excluded, barred=()):
+        """request_for(route) builds the request, because routes accept different amounts of context.
+
+        excluded routes failed in this run and may be tried again later. barred ones never fit this request.
+        """
         now = self.clock()
         # A reservation left by any project belongs to an interrupted request.
         # Under the repository lease there can be no other dispatch in progress.
@@ -45,7 +50,7 @@ class Router:
         deadlines = []
         for route in self.routes:
             request = request_for(route)
-            reason = policy_rejection(route, request, now)
+            reason = "wrote_the_change" if route.key in barred else policy_rejection(route, request, now)
             deadline = None
             if reason is None:
                 state = self.db.execute("SELECT * FROM provider_state WHERE route=?", (route.key,)).fetchone()

@@ -175,6 +175,15 @@ class RoutingTests(unittest.TestCase):
                 self.assertEqual(json.loads(payload)["reason"], reason)
                 self.assertNotIn("api_key=example", payload)
 
+    def test_one_account_and_distinct_models_per_provider(self):
+        one = self.route("provider", ScriptedAdapter())
+        other = replace(one, model="other", free_models=frozenset({"other"}))
+        with self.app(one, other):
+            pass
+        for routes in ((one, one), (one, replace(other, account="second"))):
+            with self.assertRaises(ValueError), self.app(*routes):
+                pass
+
     def test_repeated_429s_wait_longer_each_time(self):
         adapter = ScriptedAdapter(*[ProviderError(429, retry_after=2)] * 5)
         with self.app(self.route("provider", adapter)) as app:
