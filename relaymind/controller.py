@@ -14,7 +14,7 @@ from .providers import CLASSIFICATIONS, CREDENTIAL_MARKER, ProviderError, Reques
 from .repository import Repository
 from .review import MAX_INVALID_REVIEWS, ReviewError, as_feedback, model_name, parse_review
 from .routing import Router
-from .store import connect, event, transaction
+from .store import connect, event, is_current, transaction
 from .supervisor import MAX_REJECTED_PROPOSALS, ProposalError, needs, parse_proposal
 
 
@@ -57,13 +57,15 @@ def mock_worker(task):
 
 
 @contextmanager
-def controller(directory, *, routes=(), clock=None, jitter=None):
+def controller(directory, *, routes=(), clock=None, jitter=None, lease=True):
+    """Open the state of a repository. Running and planning need the lease, reading and pausing do not."""
     repo = Repository(directory)
     state = repo.common / "relaymind"
     state.mkdir(mode=0o700, exist_ok=True)
     # The local lease lasts for the process lifetime. SIGKILL releases it.
     with (state / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if lease or not is_current(state / "state.db"):  # Creating or upgrading the database needs it too.
+            fcntl.flock(lock, fcntl.LOCK_EX)
         db = connect(state / "state.db")
         try:
             options = {key: value for key, value in {"clock": clock, "jitter": jitter}.items()
@@ -163,7 +165,17 @@ class Controller:
         return self.db.execute("SELECT min(retry_at) FROM tasks WHERE project=? AND state='RETRY_WAIT'",
                                (pid,)).fetchone()[0]
 
+    def leased(self):
+        """Whether a process, or another thread of this one, is working in this repository right now."""
+        with (self.repo.common / "relaymind" / "lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+
     def pause(self, pid, paused):
+        """Works without the lease. A running project then sends no further request, and keeps finished work."""
         self.project(pid)
         with transaction(self.db):
             self.db.execute("UPDATE projects SET paused=? WHERE id=?", (paused, pid))
@@ -210,10 +222,12 @@ class Controller:
         self.prepare(task, base, output)
 
     def dispatch(self, task, request_for, excluded, barred=()):
-        """Return (route, attempt, output) from the first route that answers, or None once parked."""
+        """Return (route, attempt, output) from the first route that answers, or None once parked or paused."""
         while True:
             seen = self.traffic.seen()
             with transaction(self.db):
+                if self.project(task["project"])["paused"]:
+                    return
                 admission, deadline, busy = self.router.select(task, request_for, excluded, barred)
                 if admission is None and not busy:
                     state = "RETRY_WAIT" if deadline is not None else "BLOCKED"
@@ -623,7 +637,8 @@ class Controller:
             return
 
         def next_tasks(room):
-            if single_step and any(task["state"] == "COMMITTED" for task in started):
+            if self.project(pid)["paused"] or single_step and any(
+                    task["state"] == "COMMITTED" for task in started):
                 return []
             current = tasks()
             open_ = {task["id"] for task in current if task["state"] != "COMMITTED"}

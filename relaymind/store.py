@@ -93,6 +93,9 @@ PRAGMA user_version=6;
 """
 
 
+VERSION = 6
+
+
 def connect(path):
     # Tasks that run at the same time have a connection each and take turns to write.
     db = sqlite3.connect(path, isolation_level=None, timeout=60)
@@ -118,9 +121,20 @@ def connect(path):
         version = 5
     if version == 5:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_6 + "COMMIT;")
-    elif version != 6:
+    elif version != VERSION:
         raise ValueError("Unsupported database version")
     return db
+
+
+def is_current(path):
+    """Whether a database exists that connect() would leave as it is."""
+    if not path.exists():
+        return False
+    db = sqlite3.connect(path, timeout=60)
+    try:
+        return db.execute("PRAGMA user_version").fetchone()[0] == VERSION
+    finally:
+        db.close()
 
 
 @contextmanager

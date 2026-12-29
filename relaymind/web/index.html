@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Octopus Relay</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <strong>Octopus Relay</strong>
+  <span id="repository"></span>
+  <nav aria-label="Pages">
+    <button type="button" id="show-projects" aria-current="page">Projects</button>
+    <button type="button" id="show-providers">AI services</button>
+  </nav>
+</header>
+<p id="problem" role="alert" hidden></p>
+<main>
+  <div id="projects">
+    <nav id="project-list" aria-label="Projects"></nav>
+    <article id="project"></article>
+  </div>
+  <div id="providers" hidden></div>
+</main>
+</body>
+</html>
