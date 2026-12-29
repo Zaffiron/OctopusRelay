@@ -1,13 +1,47 @@
 import fcntl
 import json
+import shlex
 import uuid
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from pathlib import PurePosixPath
 
-from .providers import CLASSIFICATIONS, ProviderError, Request
+from . import sandbox
+from .changes import MAX_REJECTED_CHANGES, ChangeError, apply_changes, parse_answer
+from .context import Context
+from .providers import CLASSIFICATIONS, CREDENTIAL_MARKER, ProviderError, Request
 from .repository import Repository
 from .routing import Router
 from .store import connect, event, transaction
 from .supervisor import MAX_REJECTED_PROPOSALS, ProposalError, parse_proposal
+
+
+# Enough of a check's output to show with its commit. The checks table keeps all that came back.
+EVIDENCE_CHARACTERS = 2000
+CODE_PLAN_RULES = (
+    "The tasks are changes to the Git repository described below. Every task must leave the check "
+    "command passing, so put new code and its tests in the same task. The controller runs the check "
+    "itself: do not plan tasks that only run, review or commit something.",
+)
+
+
+@dataclass(frozen=True)
+class Coding:
+    """How the operator lets workers change the code. Stored with the project."""
+
+    check: list  # The command that decides, as a list of words.
+    read_only: list = field(default_factory=list)  # More host paths that the check may read.
+    allowed: list = field(default_factory=list)  # Folders or files that may change. Empty means all.
+    edit_tests: bool = False  # Whether tests and test settings from before the project may change.
+
+    def rules(self):
+        rules = []
+        if not self.edit_tests:
+            rules.append("Tests and test settings that existed before this project may not be changed. "
+                         "Put new tests in new files.")
+        if self.allowed:
+            rules.append("Only these paths may be changed: " + ", ".join(self.allowed))
+        return rules
 
 
 def mock_worker(task):
@@ -37,8 +71,11 @@ class Controller:
         self.db = db
         self.router = router or Router(db, ())
 
-    def plan(self, goal, steps, *, policy="offline", privacy="private", supervise=False):
-        """Store a project. With supervise, the first run asks an AI supervisor for its tasks."""
+    def plan(self, goal, steps, *, policy="offline", privacy="private", supervise=False, coding=None):
+        """Store a project. With supervise, the first run asks an AI supervisor for its tasks.
+
+        With coding, workers change files, and a task is accepted when the check command passes.
+        """
         if policy not in ("offline", "zero-cost") or privacy not in CLASSIFICATIONS:
             raise ValueError("Unknown routing policy or privacy classification")
         if supervise and (steps or policy != "zero-cost"):
@@ -46,12 +83,14 @@ class Controller:
         objectives = steps or [goal]
         if not goal.strip() or not all(s.strip() and len(s.encode()) <= 4096 for s in objectives):
             raise ValueError("Provide nonempty objectives up to 4096 bytes")
+        if coding:
+            self._validate_coding(policy, coding, [goal, *objectives])
         base = self.repo.head("HEAD")
         ref = "refs/relaymind/" + uuid.uuid4().hex
         with transaction(self.db):
             project = self.db.execute(
-                "INSERT INTO projects(goal,base,ref,policy,privacy) VALUES(?,?,?,?,?)",
-                (goal, base, ref, policy, privacy),
+                "INSERT INTO projects(goal,base,ref,policy,privacy,coding) VALUES(?,?,?,?,?,?)",
+                (goal, base, ref, policy, privacy, json.dumps(asdict(coding)) if coding else None),
             ).lastrowid
             if supervise:
                 self.db.execute(
@@ -60,17 +99,31 @@ class Controller:
                 )
                 event(self.db, project, "PLAN_REQUESTED", version=1)
             else:
-                self._accept_plan(project, objectives, "operator")
+                self._accept_plan(project, [(o, "" if coding else o + "\n") for o in objectives], "operator")
         return project
 
-    def _accept_plan(self, project, objectives, supervisor):
+    def _validate_coding(self, policy, coding, texts):
+        if policy != "zero-cost":
+            raise ValueError("Only zero-cost projects have workers that can change code")
+        if not coding.check:
+            raise ValueError("Provide the command that checks the code")
+        for path in coding.allowed:
+            if not path or PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
+                raise ValueError("Permitted paths are relative to the repository root")
+        if any(CREDENTIAL_MARKER.search(text) for text in (*texts, shlex.join(coding.check))):
+            raise ValueError("The goal, a step or the check command looks like it contains a secret")
+        for path in coding.read_only:
+            sandbox.shared_path(path, self.repo)
+
+    def _accept_plan(self, project, tasks, supervisor):
+        """tasks holds (objective, acceptance) pairs. Text tasks are accepted on their exact bytes."""
         parent = None
-        for objective in objectives:
+        for objective, acceptance in tasks:
             parent = self.db.execute(
                 "INSERT INTO tasks(project,objective,acceptance,dependency) VALUES(?,?,?,?)",
-                (project, objective, objective + "\n", parent),
+                (project, objective, acceptance, parent),
             ).lastrowid
-        event(self.db, project, "PLAN_ACCEPTED", supervisor=supervisor, version=1, tasks=len(objectives))
+        event(self.db, project, "PLAN_ACCEPTED", supervisor=supervisor, version=1, tasks=len(tasks))
 
     def project(self, pid):
         row = self.db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
@@ -131,11 +184,11 @@ class Controller:
             self.transition(task, "VALIDATING")
         self.prepare(task, base, output)
 
-    def dispatch(self, task, request, excluded):
+    def dispatch(self, task, request_for, excluded):
         """Return (route, attempt, output) from the first route that answers, or None once parked."""
         while True:
             with transaction(self.db):
-                admission, deadline = self.router.select(task, request, excluded)
+                admission, deadline = self.router.select(task, request_for, excluded)
                 if admission is None:
                     state = "RETRY_WAIT" if deadline is not None else "BLOCKED"
                     self.transition(task, state, update_attempt=False, retry_at=deadline,
@@ -148,7 +201,7 @@ class Controller:
                 self.router.reserve(attempt, admission)
                 self.transition(task, "RUNNING", provider=route.key, attempt=attempt)
             try:
-                result = route.adapter.invoke(route.model, request)
+                result = route.adapter.invoke(route.model, admission.request)
             except ProviderError as error:
                 failure = error
             except (ConnectionError, TimeoutError):
@@ -166,29 +219,108 @@ class Controller:
                                 provider=route.key, attempt=attempt)
 
     def execute_routed(self, task, base, privacy):
-        answer = self.dispatch(task, Request(task["objective"], privacy), set())
+        request = Request(task["objective"], privacy)
+        answer = self.dispatch(task, lambda route: request, set())
         if answer:
             self.prepare(task, base, answer[2])
 
-    def supervise(self, task, privacy):
-        request = Request(task["objective"], privacy, "plan")
+    def _reject(self, task, route, attempt, output, *, status, reason, limit):
+        """Keep a wrong answer as a draft. Queue the task again, or stop it for review at the limit."""
+        self.db.execute("INSERT INTO provider_drafts VALUES(?,?)", (attempt, output[:65536]))
+        rejected = 1 + self.db.execute(
+            "SELECT count(*) FROM attempts WHERE task=? AND status IN ('INVALID_PROPOSAL','INVALID_CHANGE','CHECK_FAILED')",
+            (task["id"],),
+        ).fetchone()[0]
+        self.transition(task, "QUEUED" if rejected < limit else "NEEDS_REVIEW", attempt_status=status,
+                        reason=reason, provider=route.key, attempt=attempt)
+
+    def _coding_context(self, task, base, project, coding):
+        files = self.repo.files(base)
+        done = [row[0] for row in self.db.execute(
+            "SELECT objective FROM tasks WHERE project=? AND kind='work' AND state='COMMITTED' ORDER BY id",
+            (project["id"],))]
+        context = Context(self.repo, files, goal=project["goal"], task=task["objective"],
+                          acceptance=task["acceptance"], check=shlex.join(coding.check), done=done, rules=coding.rules())
+        if context.withheld:
+            with transaction(self.db):
+                event(self.db, project["id"], "FILES_WITHHELD", task=task["id"], reason="looks_like_a_secret",
+                      count=len(context.withheld), paths=context.withheld[:20])
+        # After a restart, continue from the last wrong answer instead of repeating it.
+        last = self.db.execute(
+            """SELECT checks.output, provider_drafts.body FROM attempts
+               JOIN checks ON checks.attempt=attempts.id JOIN provider_drafts ON provider_drafts.attempt=attempts.id
+               WHERE attempts.task=? ORDER BY attempts.id DESC LIMIT 1""", (task["id"],)).fetchone()
+        if last:
+            context.reject(last["output"].decode(errors="replace"), last["body"].decode(errors="replace"))
+        return files, context
+
+    def execute_code(self, task, base, project, coding):
+        """Ask for a change, build it on base and accept it when the check passes in the sandbox."""
+        # Find out before spending a request whether the sandbox works here at all.
+        sandbox.run(self.repo, base, ["true"], read_only=coding.read_only)
+        files, context = self._coding_context(task, base, project, coding)
+        # Workers may correct tests that they added themselves, but not the operator's.
+        protected = () if coding.edit_tests else self.repo.files(project["base"])
         excluded = set()
-        while answer := self.dispatch(task, request, excluded):
+
+        def request_for(route):
+            room = route.context_bytes - len(task["objective"].encode()) - 2
+            return Request(task["objective"], project["privacy"], "code", context.text(room))
+
+        while answer := self.dispatch(task, request_for, excluded):
+            route, attempt, output = answer
+            outcome = revision = None
+            try:
+                contents = apply_changes(
+                    parse_answer(output), files, lambda path: next(self.repo.read(files, [path]))[1],
+                    allowed=coding.allowed, protected=protected)
+                revision, digest = self.repo.commit(base, task, contents)
+                outcome = sandbox.run(self.repo, revision, coding.check, read_only=coding.read_only)
+                result = (outcome.status, outcome.exit_code, outcome.seconds, outcome.output)
+                feedback = f"The check ended with: {outcome.status}. Its output ends with:\n" \
+                           + outcome.output.decode(errors="replace")
+            except sandbox.SandboxError:
+                raise  # Not the worker's fault. The next run asks again.
+            except ChangeError as error:
+                feedback = error.detail or str(error)
+                result = (str(error), None, None, feedback.encode())
+            with transaction(self.db):
+                self.db.execute("INSERT INTO checks VALUES(?,?,?,?,?,?)", (attempt, revision, *result))
+                if outcome and outcome.status == "passed":
+                    evidence = json.dumps({
+                        "check": shlex.join(coding.check), "seconds": outcome.seconds,
+                        "output": outcome.output.decode(errors="replace")[-EVIDENCE_CHARACTERS:]})
+                    self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?)",
+                                    (task["id"], base, revision, digest, evidence))
+                    self.transition(task, "PREPARED", revision=revision)
+                    return
+                self._reject(task, route, attempt, output, limit=MAX_REJECTED_CHANGES,
+                             status="CHECK_FAILED" if outcome else "INVALID_CHANGE", reason=result[0])
+            if task["state"] == "NEEDS_REVIEW":
+                return
+            context.reject(feedback, output.decode(errors="replace"))
+
+    def supervise(self, task, project, coding):
+        context = None
+        if coding:
+            context = Context(self.repo, self.repo.files(project["base"]), goal=project["goal"],
+                              task=project["goal"], check=shlex.join(coding.check), rules=[*CODE_PLAN_RULES, *coding.rules()])
+
+        def request_for(route):
+            room = route.context_bytes - len(task["objective"].encode()) - 2
+            return Request(task["objective"], project["privacy"], "plan", context.text(room) if context else "")
+
+        excluded = set()
+        while answer := self.dispatch(task, request_for, excluded):
             route, attempt, output = answer
             try:
                 proposal = parse_proposal(output, version=1)
             except ProposalError as error:
                 excluded.add(route.key)
                 with transaction(self.db):
-                    self.db.execute("INSERT INTO provider_drafts VALUES(?,?)", (attempt, output[:65536]))
-                    rejected = 1 + self.db.execute(
-                        "SELECT count(*) FROM attempts WHERE task=? AND status='INVALID_PROPOSAL'",
-                        (task["id"],),
-                    ).fetchone()[0]
-                    state = "QUEUED" if rejected < MAX_REJECTED_PROPOSALS else "NEEDS_REVIEW"
-                    self.transition(task, state, attempt_status="INVALID_PROPOSAL", reason=str(error),
-                                    provider=route.key, attempt=attempt)
-                if state == "NEEDS_REVIEW":
+                    self._reject(task, route, attempt, output, limit=MAX_REJECTED_PROPOSALS,
+                                 status="INVALID_PROPOSAL", reason=str(error))
+                if task["state"] == "NEEDS_REVIEW":
                     return
                 continue
             # The plan, its tasks and their events are accepted together or not at all.
@@ -196,7 +328,9 @@ class Controller:
                 self.db.execute("INSERT INTO plans VALUES(?,?,?,?,?)",
                                 (task["project"], 1, task["id"], route.key, json.dumps(proposal)))
                 self.transition(task, "ACCEPTED", provider=route.key, attempt=attempt)
-                self._accept_plan(task["project"], [t["objective"] for t in proposal["tasks"]], route.key)
+                self._accept_plan(task["project"], [
+                    (t["objective"], t["acceptance"] if coding else t["objective"] + "\n")
+                    for t in proposal["tasks"]], route.key)
             return
 
     def prepare(self, task, base, output):
@@ -227,6 +361,7 @@ class Controller:
 
     def run(self, pid, *, single_step=False):
         project = self.project(pid)
+        coding = Coding(**json.loads(project["coding"])) if project["coding"] else None
         planning = self.db.execute(
             "SELECT * FROM tasks WHERE project=? AND kind='plan' AND state!='ACCEPTED'", (pid,)
         ).fetchone()
@@ -235,7 +370,7 @@ class Controller:
             self.requeue_interrupted(task)
             if project["paused"] or task["state"] == "NEEDS_REVIEW":
                 return
-            self.supervise(task, project["privacy"])
+            self.supervise(task, project, coding)
             if task["state"] != "ACCEPTED":
                 return
             if single_step:
@@ -255,7 +390,9 @@ class Controller:
                     return
                 if self.repo.head(ref) != base:
                     raise ValueError("Project ref diverged from last accepted checkpoint")
-                if project["policy"] == "zero-cost":
+                if coding:
+                    self.execute_code(task, base, project, coding)
+                elif project["policy"] == "zero-cost":
                     self.execute_routed(task, base, project["privacy"])
                 else:
                     self.execute(task, base)

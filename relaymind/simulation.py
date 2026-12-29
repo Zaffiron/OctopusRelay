@@ -21,6 +21,11 @@ class SimulatedProvider:
                 "tasks": [{"objective": request.objective, "depends_on": [], "acceptance": "Simulated"}],
                 "rationale": "The simulator keeps the goal as one task", "risks": [],
             }).encode())
+        if request.kind == "code":
+            return Result(json.dumps({
+                "changes": [{"path": "relaymind-simulated.txt", "find": "", "replace": request.objective + "\n"}],
+                "summary": "The simulator writes the objective to a file", "unresolved": [],
+            }).encode())
         return Result((request.objective + "\n").encode())
 
 

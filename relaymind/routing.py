@@ -5,13 +5,14 @@ import random
 import time
 from dataclasses import dataclass
 
-from .providers import Route, RouteSafetyError, policy_rejection
+from .providers import Request, Route, RouteSafetyError, policy_rejection
 from .store import event
 
 
 @dataclass(frozen=True)
 class Admission:
     route: Route
+    request: Request
     usage: dict[str, int]
     at: float
 
@@ -32,7 +33,8 @@ class Router:
             raise ValueError("Routes require an explicit model")
         self.routes = sorted(routes, key=lambda route: (-route.priority, route.key))
 
-    def select(self, task, request, excluded):
+    def select(self, task, request_for, excluded):
+        """request_for(route) builds the request, because routes accept different amounts of context."""
         now = self.clock()
         # A reservation left by any project belongs to an interrupted request.
         # Under the repository lease there can be no other dispatch in progress.
@@ -42,6 +44,7 @@ class Router:
         )
         deadlines = []
         for route in self.routes:
+            request = request_for(route)
             reason = policy_rejection(route, request, now)
             deadline = None
             if reason is None:
@@ -56,7 +59,7 @@ class Router:
                 else:
                     reason, deadline, usage = self.check_quota(route, request, now)
                     if reason is None:
-                        return Admission(route, usage, now), None
+                        return Admission(route, request, usage, now), None
             if deadline is not None:
                 deadlines.append(deadline)
             event(self.db, task["project"], "ROUTE_SKIPPED", task=task["id"],
@@ -125,12 +128,16 @@ class Router:
         self.db.execute("DELETE FROM provider_state WHERE route=?", (route.key,))
 
     def failure(self, attempt, route, error):
-        self.settle(attempt)
+        # A 429 refuses the request before any token is used. The request itself still counts.
+        self.settle(attempt, {"tokens": 0} if error.status == 429 and not error.draft else None)
         if error.draft:
             self.db.execute("INSERT INTO provider_drafts VALUES(?,?)", (attempt, error.draft[:65536]))
         disabled = None
         cooldown = None
         failures = 0
+        state = self.db.execute(
+            "SELECT transient_failures FROM provider_state WHERE route=?", (route.key,)
+        ).fetchone()
         if isinstance(error, RouteSafetyError):
             reason = disabled = "route_safety_violation"
         elif error.status == 402:
@@ -139,16 +146,15 @@ class Router:
             reason = "rate_limited"
             delay = error.retry_after
             if type(delay) in (int, float) and math.isfinite(delay) and delay >= 0:
-                cooldown = self.clock() + max(delay, 1)
+                # An overloaded service may name the same few seconds forever, so wait longer each time.
+                failures = min(8, (state["transient_failures"] if state else 0) + 1)
+                cooldown = self.clock() + max(delay, 2 ** (failures - 1))
             else:
                 disabled = "rate_limit_reset_unknown"
         elif error.status in (401, 403):
             reason = disabled = "access_denied"
         elif error.status is None or 500 <= error.status < 600:
             reason = "transient_failure"
-            state = self.db.execute(
-                "SELECT transient_failures FROM provider_state WHERE route=?", (route.key,)
-            ).fetchone()
             failures = min(8, (state["transient_failures"] if state else 0) + 1)
             cooldown = self.clock() + 2 ** (failures - 1) + self.jitter(0, 1)
         else:

@@ -5,10 +5,11 @@ import sqlite3
 import subprocess
 import sys
 import time
+from pathlib import Path, PurePosixPath
 
 from . import sandbox
 from .cloud_config import load_cloud_routes
-from .controller import controller
+from .controller import Coding, controller
 from .providers import CLASSIFICATIONS
 from .repository import Repository
 from .simulation import simulated_routes
@@ -73,6 +74,14 @@ def main():
                       help="set the tasks yourself; without steps, an AI supervisor plans a zero-cost project")
     plan.add_argument("--routing", choices=("offline", "zero-cost"), default="offline")
     plan.add_argument("--privacy", choices=CLASSIFICATIONS, default="private")
+    plan.add_argument("--check", metavar="COMMAND",
+                      help="let workers change files, and accept a change when this command passes in the sandbox")
+    plan.add_argument("--allow", action="append", default=[], metavar="PATH",
+                      help="with --check, only this folder or file may change")
+    plan.add_argument("--edit-tests", action="store_true",
+                      help="with --check, existing tests and test settings may change too")
+    plan.add_argument("--read-only", action="append", default=[], metavar="PATH",
+                      help="with --check, also show this path to the command")
     for name in ("run", "pause", "resume", "status", "events"):
         command = commands.add_parser(name)
         command.add_argument("project", type=int)
@@ -111,7 +120,12 @@ def main():
                 print(json.dumps([dict(row) for row in rows], indent=2))
                 return
             if args.command == "plan":
-                pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy,
+                if args.check is None and (args.allow or args.edit_tests or args.read_only):
+                    raise ValueError("--allow, --edit-tests and --read-only need --check")
+                coding = None if args.check is None else Coding(
+                    shlex.split(args.check), [str(Path(path).absolute()) for path in args.read_only],
+                    [str(PurePosixPath(path)) for path in args.allow], args.edit_tests)
+                pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy, coding=coding,
                                supervise=args.routing == "zero-cost" and not args.step)
             else:
                 pid = args.project
@@ -132,7 +146,9 @@ def main():
                 "SELECT version,supervisor,proposal FROM plans WHERE project=? ORDER BY version DESC", (pid,)
             ).fetchone()
             supervised = {"plan": {**accepted, "proposal": json.loads(accepted["proposal"])}} if accepted else {}
-            print(json.dumps({**app.project(pid), **supervised, "tasks": result}, indent=2))
+            stored = app.project(pid)
+            coding = json.loads(stored["coding"]) if stored["coding"] else None
+            print(json.dumps({**stored, **supervised, "coding": coding, "tasks": result}, indent=2))
             if args.command in ("run", "resume") and args.wait_for_quota and any(
                 task["state"] == "BLOCKED" for task in result
             ):

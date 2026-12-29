@@ -2,7 +2,7 @@
 
 Local controller for RelayMind Design v1.1. Requires Python 3.10+,
 Git and a POSIX filesystem with advisory locks. No dependencies or API keys.
-Only `check` needs one more program, bubblewrap.
+Only `check` and projects that change code need one more program, bubblewrap.
 Use a trusted local Git repository with at least one commit.
 
 From this checkout, try a disposable project:
@@ -48,9 +48,57 @@ project stops with `NEEDS_REVIEW`. Rejected text stays in local SQLite. Once a
 plan is accepted, its tasks need no supervisor.
 
 `status` shows the accepted proposal. The controller does not check the
-supervisor's own acceptance criteria yet: workers still return the objective
-as text, and that is what it verifies. Plan revision, escalation and consensus
-belong to Phase 3.
+supervisor's own acceptance criteria. Without `--check`, workers return the
+objective as text and that is what it verifies. With `--check`, the criteria go to
+the worker and the check command decides. Plan revision, escalation and consensus
+are not built yet.
+
+## Workers that write code
+
+Add `--check` to let AI workers change the project's files. The command you give
+decides whether a change is accepted.
+
+```sh
+python3 -m relaymind --repo /path/to/project plan "Add discount codes" \
+  --routing zero-cost --privacy public --check "python3 -m unittest"
+python3 -m relaymind --repo /path/to/project run 1 --provider-config routes.json
+```
+
+**Contents of your files go to the AI service.** The project's `--privacy`
+classification covers them as well as the goal. It defaults to private, which only
+routes with a matching review accept. Use `public` only for code that may be public.
+
+For each task the controller:
+
+1. Runs a trivial command in the [sandbox](#sandboxed-checks), so that no request
+   is spent if the sandbox does not work.
+2. Sends the task with the list of files and the contents of those that match the
+   task best, whole files only, up to the route's `context_bytes`. A file with a
+   name or content that looks like a secret stays local, and a `FILES_WITHHELD`
+   event names it. This goes by patterns and can miss a secret.
+3. Accepts edits only in a strict format: exact text to replace, or a whole file.
+   Deleting and renaming files is not supported.
+4. Builds a commit from the edits and runs your check on it in the sandbox. If it
+   passes, the commit goes on the project's own ref. Your branch, index and
+   working files stay as they are.
+5. Otherwise sends the reason and the end of the test output with the next
+   request. After three wrong answers the task stops with `NEEDS_REVIEW`.
+
+A worker can never change `.github`, other Git and CI settings, editor settings or
+agent instructions. Tests and test settings that existed before the project, such
+as `tests/`, `package.json` or `conftest.py`, are protected too, because changing them
+could fake a pass. `--edit-tests` lifts that. `--allow PATH` limits changes to a
+folder or file, and `--read-only PATH` shows the check one more path. Read the result
+before you merge it: a passing check only proves what the check tests.
+
+```sh
+git log -p HEAD..refs/relaymind/<uuid>     # "ref" in the output of status
+git merge refs/relaymind/<uuid>
+```
+
+`run --simulate-providers` tries all this without AI: it writes the objective to
+`relaymind-simulated.txt`. Try it with a check such as
+`--check "test -f relaymind-simulated.txt"`.
 
 ## Zero-cost routing simulation
 
@@ -78,7 +126,8 @@ adapter.
 The SQLite ledger reserves capacity before dispatch and reconciles actual usage
 when reported. Quotas are rolling windows scoped to a route within a repository,
 with one configured route per provider. Interrupted requests consume their
-estimated usage conservatively. Partial provider output stays in local SQLite
+estimated usage conservatively. A request refused with a 429 counts as a request but
+uses no tokens. Partial provider output stays in local SQLite
 as a bounded draft and stays outside checkpoints and events.
 
 When every route is unavailable, the CLI exits with a pending task. A
@@ -155,6 +204,11 @@ Replace them only after verifying the actual route. To configure Groq, use
 - A planning request reserves about 1,300 tokens more than the configured
   limits, for its longer instructions. Reasoning models spend part of the
   completion limit on thinking, so 2048 is a safer value for them than 128.
+- Workers that change code need more room than the text example above, such as
+  `context_bytes` 12000 with `prompt` 3500 and `completion` 6000. Reasoning alone
+  can take over 2,000 tokens, and an answer that is cut off counts as a wrong one. A request reserves
+  about 1,500 tokens more for its instructions. If that exceeds a per-minute token
+  quota, set the daily quota instead and let the provider's 429 pace the requests.
 - Use one entry per provider. Larger priority values are preferred. Set quotas
   conservatively for the account's other usage. Set the prompt token limit to
   a verified upper bound for the allowed input bytes, including the system
@@ -165,9 +219,17 @@ Replace them only after verifying the actual route. To configure Groq, use
   `subprocessors`, `region` and `deletion` values. OpenRouter review covers
   the router and downstream service. Secret objectives are blocked.
 
-The adapters exercise the current Phase 1 text acceptance contract. They ask for
+In projects without `--check` the adapters use the Phase 1 text contract. They ask for
 the objective verbatim and add the final newline if the model leaves it out. The
 controller validates every byte before creating a checkpoint. Cloud tests use mocked HTTP responses.
+
+First live coding run on 2026-12-29, on a small public demo: Groq's `openai/gpt-oss-20b`
+planned "add discount codes" as 4 tasks and completed them in about two minutes, waiting for
+its per-minute limit and correcting one cut-off answer. The existing test passed on every
+commit. The result still had faults: the task that asked for more tests was accepted without
+any, and the cart and the receipt round one total differently. A check catches only
+what it tests, so give it good tests and review the result. OpenRouter answered every
+request with a 429, so a live project across two providers is still to be shown.
 
 Live status on 2026-12-29, with free accounts and public text: Groq planned and
 completed projects. OpenRouter accepted the key, but the only free text model with
@@ -177,8 +239,7 @@ a 429, so its answers and cost evidence are not confirmed live.
 ## Sandboxed checks
 
 `check` runs one command on a copy of a commit, cut off from the rest of the
-computer. It is the first part of Phase 3: code written by an AI worker will be
-tested this way before it is accepted. Workers do not write code yet.
+computer. Code written by AI workers is tested the same way before it is accepted.
 
 ```sh
 python3 -m relaymind --repo /path/to/project check "python3 -m unittest"
@@ -215,7 +276,7 @@ Know its limits. The sandbox shares the kernel, so it does not stop a kernel
 exploit. Total memory is sampled ten times a second, so a burst can briefly exceed
 it. The run also stops when the computer has less than 256 MiB available. A
 passing exit code comes from the code under test, so hostile code can claim to
-pass: changes to tests need their own check.
+pass.
 
 ## Recovery
 
@@ -236,8 +297,7 @@ repositories and SIGKILL to exercise crash boundaries. These cover process
 termination, not disk loss or power failure.
 
 Future work includes live account qualification, account-wide quota enforcement
-across models and repositories, workers that write code and are checked in the
-sandbox, automated conflict resolution and the desktop interface. The current
+across models and repositories, tasks that run at the same time, automated conflict resolution and the desktop interface. The current
 lease serializes local batches and does not support distributed workers or timeout-based takeover.
 
 ## Development with ZCD

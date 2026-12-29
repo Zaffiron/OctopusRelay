@@ -25,14 +25,14 @@ Reply with one JSON object only, with exactly these keys:
 Never include passwords, keys or other secrets."""
 
 
-def _object(**properties):
+def object_schema(**properties):
     return {"type": "object", "properties": properties, "required": list(properties),
             "additionalProperties": False}
 
 
-PLAN_SCHEMA = _object(
+PLAN_SCHEMA = object_schema(
     plan_version={"type": "integer"},
-    tasks={"type": "array", "items": _object(
+    tasks={"type": "array", "items": object_schema(
         objective={"type": "string"},
         depends_on={"type": "array", "items": {"type": "integer"}},
         acceptance={"type": "string"},
