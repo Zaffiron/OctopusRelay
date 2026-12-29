@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import signal
@@ -8,6 +9,9 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
+
+from relaymind.__main__ import run_project
 
 from relaymind.controller import controller
 from relaymind.providers import PolicyEvidence, ProviderError, Quota, Result, Route
@@ -243,25 +247,72 @@ class RoutingTests(unittest.TestCase):
             ))
 
         cli("plan", "demo", "--routing", "zero-cost")
-        self.assertEqual(cli("run", "1")["tasks"][0]["state"], "BLOCKED")
+        self.assertEqual(cli("run", "1", "--wait-for-quota")["tasks"][0]["state"], "BLOCKED")
         self.assertEqual(cli("run", "1", "--simulate-providers")["tasks"][0]["state"], "COMMITTED")
         with self.app() as app:
             self.assertEqual([tuple(row) for row in app.db.execute(
                 "SELECT provider,status FROM attempts ORDER BY id"
             )], [("sim-primary/local/echo", "RATE_LIMITED"), ("sim-backup/local/echo", "COMMITTED")])
 
-    def test_all_rate_limited_routes_resume_at_earliest_known_reset(self):
+    def test_foreground_wakes_at_earliest_known_reset_and_fails_over(self):
         first = ScriptedAdapter(ProviderError(429, retry_after=30))
         second = ScriptedAdapter(ProviderError(429, retry_after=20))
         routes = (self.route("first", first, priority=10), self.route("second", second))
         with self.app(*routes) as app:
             pid = app.plan("demo", [], policy="zero-cost")
-            app.run(pid)
-            task = self.tasks(app, pid)[0]
-            self.assertEqual((task["state"], task["retry_at"]), ("RETRY_WAIT", 120))
-        self.now = 120
-        with self.app(*routes) as app:
-            app.run(pid)
-            self.assertEqual(self.tasks(app, pid)[0]["state"], "COMMITTED")
+
+        def sleep(seconds):
+            self.assertGreater(seconds, 0)
+            self.assertLess(self.now, 120)
+            self.assertEqual(len(first.calls), 1)
+            self.assertEqual(len(second.calls), 1)
+            self.now += seconds
+
+        with patch("relaymind.__main__.controller", side_effect=lambda directory, routes: self.app(*routes)), \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            run_project(self.repo, pid, routes, wait_for_quota=True, clock=lambda: self.now, sleep=sleep)
+        self.assertIn("120.000", stderr.getvalue())
+        self.assertEqual(self.now, 120)
         self.assertEqual(len(first.calls), 1)
         self.assertEqual(len(second.calls), 2)
+        with self.app(*routes) as app:
+            self.assertEqual(self.tasks(app, pid)[0]["state"], "COMMITTED")
+
+    def test_pause_while_waiting_then_resume_creates_one_checkpoint(self):
+        adapter = ScriptedAdapter(ProviderError(429, retry_after=2))
+        route = self.route("provider", adapter)
+        with self.app(route) as app:
+            pid = app.plan("demo", [], policy="zero-cost")
+            ref = app.project(pid)["ref"]
+
+        def pause_during_sleep(seconds):
+            self.assertEqual(self.now, 100)
+            # Acquiring the lease here verifies the foreground sleeper released it.
+            with self.app(route) as app:
+                app.pause(pid, True)
+            self.now += seconds
+
+        def sleep_after_restart(seconds):
+            self.assertEqual(self.now, 101)
+            self.assertEqual(len(adapter.calls), 1)
+            self.now += seconds
+
+        with patch("relaymind.__main__.controller", side_effect=lambda directory, routes: self.app(*routes)), \
+                patch("sys.stderr", new_callable=io.StringIO):
+            run_project(self.repo, pid, (route,), wait_for_quota=True, clock=lambda: self.now,
+                        sleep=pause_during_sleep)
+            with self.app(route) as app:
+                self.assertTrue(app.project(pid)["paused"])
+                self.assertEqual(app.retry_at(pid), 102)
+            run_project(self.repo, pid, (route,), resume=True, wait_for_quota=True,
+                        clock=lambda: self.now, sleep=sleep_after_restart)
+            run_project(self.repo, pid, (route,), wait_for_quota=True, clock=lambda: self.now,
+                        sleep=self.fail)
+
+        with self.app(route) as app:
+            self.assertEqual(self.tasks(app, pid)[0]["state"], "COMMITTED")
+            self.assertEqual(app.db.execute("SELECT count(*) FROM checkpoints").fetchone()[0], 1)
+            self.assertEqual(app.db.execute(
+                "SELECT count(*) FROM events WHERE type='COMMITTED'"
+            ).fetchone()[0], 1)
+        self.assertEqual(self.git("rev-list", "--count", "HEAD.." + ref), "1")
