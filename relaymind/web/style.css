@@ -87,6 +87,8 @@ details li { margin: .25rem 0 .25rem 1.25rem; font-size: .875rem; }
 .log time { color: var(--quiet); font-variant-numeric: tabular-nums; }
 
 section > .buttons { margin: .5rem 0; }
+.field > .buttons { margin: .25rem 0 .75rem; }
+.task .buttons { margin-top: .5rem; }
 .buttons { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; }
 dialog { width: min(40rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 1.5rem; border: 1px solid var(--line);
   border-radius: .75rem; background: var(--panel); color: var(--ink); overflow: auto; }
@@ -107,6 +109,8 @@ textarea, .field input:not([type=checkbox]) { padding: .5rem .75rem; }
 textarea { min-height: 5rem; resize: vertical; }
 details.more-settings > div { display: grid; gap: 1.125rem; padding-top: .75rem; }
 dialog:has(.changes) { width: min(64rem, calc(100vw - 2rem)); }
+.changes, dialog form > .field { min-width: 0; }
+.note { white-space: pre-line; }
 .changes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; justify-items: start; }
 .changes pre { width: 100%; max-height: 65dvh; margin: 0; padding: 1rem; overflow: auto; border-radius: .5rem; background: var(--page);
   font: .8125rem/1.5 ui-monospace, monospace; tab-size: 4; }

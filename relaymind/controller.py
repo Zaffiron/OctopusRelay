@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from . import sandbox
 from .changes import MAX_REJECTED_CHANGES, ChangeError, apply_changes, parse_answer
 from .context import Context, looks_secret, without_secrets
+from .manual import CHAT, PERSON, answer_in, chat_route, prompt
 from .parallel import Traffic, run_all
 from .providers import CLASSIFICATIONS, CREDENTIAL_MARKER, ProviderError, Request
 from .repository import Repository
@@ -78,6 +79,10 @@ def controller(directory, *, routes=(), clock=None, jitter=None, lease=True):
             yield Controller(repo, db, Router(db, routes, **options))
         finally:
             db.close()
+
+
+class StaleTask(ValueError):
+    """Someone else changed the task since it was read."""
 
 
 class Controller:
@@ -189,9 +194,11 @@ class Controller:
     def changes(self, pid):
         """The accepted work of a project as one change, for a person to read."""
         project = self.project(pid)
-        base, head = project["base"], self._project_head(project)
-        before, after = self.repo.files(base), self.repo.files(head)
-        return self.repo.diff(base, head, [path for path in after if after[path] != before.get(path)])
+        return self._difference(project["base"], self._project_head(project))
+
+    def _difference(self, base, revision):
+        before, after = self.repo.files(base), self.repo.files(revision)
+        return self.repo.diff(base, revision, [path for path in after if after[path] != before.get(path)])
 
     def merged(self, pid):
         """Whether the current branch already holds everything that was accepted."""
@@ -242,7 +249,7 @@ class Controller:
             (state, details.get("retry_at"), *key, task["state"]),
         )
         if not updated.rowcount:
-            raise ValueError("Stale task or fence")
+            raise StaleTask("Stale task or fence")
         if update_attempt:
             self.db.execute("UPDATE attempts SET status=? WHERE task=? AND fence=?",
                             (attempt_status or state, *key))
@@ -259,7 +266,7 @@ class Controller:
             (task["id"], task["fence"]),
         )
         if not updated.rowcount:
-            raise ValueError("Stale task or fence")
+            raise StaleTask("Stale task or fence")
         task["fence"] += 1
         attempt = self.db.execute("INSERT INTO attempts(task,fence,provider) VALUES(?,?,?)",
                                   (task["id"], task["fence"], provider)).lastrowid
@@ -336,8 +343,8 @@ class Controller:
         marks = ",".join("?" * len(statuses))
         return self.db.execute(
             f"""SELECT count(*) FROM attempts WHERE task=? AND status IN ({marks})
-                AND id>(SELECT tries_after FROM tasks WHERE id=attempts.task)""",
-            (task["id"], *statuses)).fetchone()[0]
+                AND id>(SELECT tries_after FROM tasks WHERE id=attempts.task) AND provider NOT LIKE ?""",
+            (task["id"], *statuses, CHAT + "%")).fetchone()[0]
 
     def _reject(self, task, route, attempt, *, status, reason, limit, statuses=None):
         """Queue the task again after a wrong answer, or stop it for review at the limit."""
@@ -374,7 +381,8 @@ class Controller:
 
     def _require_reviewer(self, coding):
         models = {model_name(route.model) for route in self.router.routes if route.enabled}
-        if coding.review and len(models) < 2:
+        # Without any, the task waits as blocked, and a person can still do it with a chat of their own.
+        if coding.review and len(models) == 1:
             raise ValueError("Reviews need a second model. Configure a route with a different model, "
                              "or plan the project with --no-review")
 
@@ -399,26 +407,42 @@ class Controller:
         A change on its way from the check to the merge is an attempt with status CHECKED. Every step
         starts from the database, so a restart continues where the last run ended.
         """
-        self._require_reviewer(coding)
         # Find out before spending a request whether the sandbox works here at all.
         sandbox.run(self.repo, project["base"], ["true"], read_only=coding.read_only)
         excluded = set()
         while task["state"] in ("QUEUED", "RETRY_WAIT", "BLOCKED"):
-            candidate = self.db.execute(
-                """SELECT attempts.id, attempts.provider, checks.*, reviews.review, reviewer.provider AS reviewer
-                   FROM attempts JOIN checks ON checks.attempt=attempts.id
-                   LEFT JOIN reviews ON reviews.candidate=attempts.id
-                   LEFT JOIN attempts AS reviewer ON reviewer.id=reviews.attempt
-                   WHERE attempts.task=? AND attempts.status='CHECKED' ORDER BY attempts.id DESC LIMIT 1""",
-                (task["id"],)).fetchone()
-            if not candidate:
-                proceed = self._write_change(task, project, coding, excluded)
-            elif coding.review and not candidate["review"]:
-                proceed = self._review_change(task, project, coding, excluded, candidate)
-            else:
-                proceed = self._merge_change(task, project, coding, candidate)
+            candidate = self._candidate(task)
+            try:
+                if not candidate:
+                    self._require_reviewer(coding)
+                    proceed = self._write_change(task, project, coding, excluded)
+                elif coding.review and not candidate["review"]:
+                    proceed = self._review_change(task, project, coding, excluded, candidate)
+                else:
+                    proceed = self._merge_change(task, project, coding, candidate)
+            except StaleTask:
+                if not self._taken_by_person(task):
+                    raise
+                return
             if not proceed:
                 return
+
+    def _taken_by_person(self, task):
+        """Whether a person took the task over, or approved its change, while it waited for a route."""
+        return self.db.execute(
+            """SELECT state='MANUAL' OR EXISTS(SELECT 1 FROM attempts WHERE task=tasks.id AND fence=tasks.fence
+                                               AND fence>? AND provider LIKE 'manual/%')
+               FROM tasks WHERE id=?""", (task["fence"], task["id"])).fetchone()[0]
+
+    def _candidate(self, task):
+        """The change of a task that passed its check and is not merged yet, with its review if there is one."""
+        return self.db.execute(
+            """SELECT attempts.id, attempts.provider, checks.*, reviews.review, reviewer.provider AS reviewer
+               FROM attempts JOIN checks ON checks.attempt=attempts.id
+               LEFT JOIN reviews ON reviews.candidate=attempts.id
+               LEFT JOIN attempts AS reviewer ON reviewer.id=reviews.attempt
+               WHERE attempts.task=? AND attempts.status='CHECKED' ORDER BY attempts.id DESC LIMIT 1""",
+            (task["id"],)).fetchone()
 
     def _merge_change(self, task, project, coding, candidate):
         """Accept a change that is based on the newest accepted commit. Otherwise bring it up to date first."""
@@ -470,32 +494,129 @@ class Controller:
         if not answer:
             return False
         route, attempt, output = answer
+        status, result = self._check_answer(task, project, coding, base, files, output)
+        with transaction(self.db):
+            self._keep_check(attempt, output, result)
+            if status != "CHECKED":
+                self._reject(task, route, attempt, status=status, reason=result["status"],
+                             limit=MAX_REJECTED_CHANGES, statuses=WRONG_CHANGE)
+            else:
+                self.transition(task, "QUEUED", attempt_status=status, reason="check_passed",
+                                provider=route.key, attempt=attempt, revision=result["revision"])
+        return True
+
+    def _check_answer(self, task, project, coding, base, files, output):
+        """Build a commit from an answer and run the check on it. Return the attempt's status and its check."""
         # Workers may correct tests that they added themselves, but not the operator's.
         protected = () if coding.edit_tests else self.repo.files(project["base"])
-        outcome = revision = digest = None
+        result = dict.fromkeys(("revision", "status", "exit_code", "seconds", "output", "manifest_hash"))
         try:
             contents = apply_changes(
                 parse_answer(output), files, lambda path: next(self.repo.read(files, [path]))[1],
                 allowed=coding.allowed, protected=protected)
-            revision, digest = self.repo.commit(base, task, contents)
-            outcome = sandbox.run(self.repo, revision, coding.check, read_only=coding.read_only)
-            result = (outcome.status, outcome.exit_code, outcome.seconds, outcome.output)
+            result["revision"], result["manifest_hash"] = self.repo.commit(base, task, contents)
+            outcome = sandbox.run(self.repo, result["revision"], coding.check, read_only=coding.read_only)
         except sandbox.SandboxError:
             raise  # Not the worker's fault. The next run asks again.
         except ChangeError as error:
-            result = (str(error), None, None, (error.detail or str(error)).encode())
+            return "INVALID_CHANGE", {**result, "status": str(error), "output": (error.detail or str(error)).encode()}
+        result.update(status=outcome.status, exit_code=outcome.exit_code, seconds=outcome.seconds, output=outcome.output)
+        return "CHECKED" if outcome.status == "passed" else "CHECK_FAILED", result
+
+    def _keep_check(self, attempt, output, result):
+        self.db.execute(
+            """INSERT INTO checks(attempt,revision,status,exit_code,seconds,output,manifest_hash)
+               VALUES(:attempt,:revision,:status,:exit_code,:seconds,:output,:manifest_hash)""",
+            {"attempt": attempt, **result})
+        self._keep_draft(attempt, output)
+
+    def _coding_task(self, tid):
+        task = self.db.execute("SELECT * FROM tasks WHERE id=? AND kind='work'", (tid,)).fetchone()
+        if not task:
+            raise ValueError("Unknown task")
+        project = self.project(task["project"])
+        if not project["coding"]:
+            raise ValueError("This works only in projects that change code")
+        return dict(task), project, Coding(**json.loads(project["coding"]))
+
+    def hand_over(self, tid):
+        """Reserve a task for a person, and return the prompt for an AI chat of their choice.
+
+        No route works on the task until take_answer() or give_back(). Asking again keeps the starting point.
+        """
+        task, project, coding = self._coding_task(tid)
+        if task["state"] == "MANUAL":
+            base = self.db.execute("SELECT base FROM handoffs WHERE task=?", (tid,)).fetchone()[0]
+        else:
+            if task["state"] not in ("QUEUED", "RETRY_WAIT", "BLOCKED", "NEEDS_REVIEW"):
+                raise ValueError("An AI service is working on this task, or it is done")
+            if self.db.execute("""SELECT 1 FROM dependencies JOIN tasks ON tasks.id=needs
+                                  WHERE task=? AND state!='COMMITTED'""", (tid,)).fetchone():
+                raise ValueError("This task has to wait for others")
+            if self._candidate(task):
+                raise ValueError("This task already has a change that passed its check")
+            base = self._project_head(project) if self.repo.git("for-each-ref", project["ref"]) else project["base"]
+            with transaction(self.db):
+                self.db.execute("INSERT OR REPLACE INTO handoffs VALUES(?,?)", (tid, base))
+                self.transition(task, "MANUAL", update_attempt=False)
+        _, context = self._coding_context(task, base, project, coding, rules=coding.rules())
+        self._add_feedback(task, context)
+        return prompt(task["objective"], context)
+
+    def give_back(self, tid):
+        task, *_ = self._coding_task(tid)
+        if task["state"] != "MANUAL":
+            raise ValueError("This task is not with you")
         with transaction(self.db):
-            self.db.execute(
-                """INSERT INTO checks(attempt,revision,status,exit_code,seconds,output,manifest_hash)
-                   VALUES(?,?,?,?,?,?,?)""", (attempt, revision, *result, digest))
-            self._keep_draft(attempt, output)
-            if not outcome or outcome.status != "passed":
-                self._reject(task, route, attempt, status="CHECK_FAILED" if outcome else "INVALID_CHANGE",
-                             reason=result[0], limit=MAX_REJECTED_CHANGES, statuses=WRONG_CHANGE)
-            else:
-                self.transition(task, "QUEUED", attempt_status="CHECKED", reason="check_passed",
-                                provider=route.key, attempt=attempt, revision=revision)
-        return True
+            self.transition(task, "QUEUED", update_attempt=False, reason="given_back")
+
+    def take_answer(self, tid, model, text):
+        """Check what a chat answered. Return None if the change passed, or else what is wrong with it.
+
+        The state changes only at the end and in one step, so this needs no lease, and a crash loses nothing
+        but the check. A wrong answer leaves the task with the person and does not count towards the limit.
+        """
+        route = chat_route(model)
+        task, project, coding = self._coding_task(tid)
+        if task["state"] != "MANUAL":
+            raise ValueError("This task is not with you")
+        base = self.db.execute("SELECT base FROM handoffs WHERE task=?", (tid,)).fetchone()[0]
+        output = answer_in(text)
+        status, result = self._check_answer(task, project, coding, base, self.repo.files(base), output)
+        with transaction(self.db):
+            self.transition(task, "QUEUED", update_attempt=False)
+            attempt = self._claim(task, route)
+            self._keep_check(attempt, output, result)
+            passed = status == "CHECKED"
+            self.transition(task, "QUEUED" if passed else "MANUAL", attempt_status=status, provider=route, attempt=attempt,
+                            reason="check_passed" if passed else result["status"], revision=result["revision"])
+        return None if passed else result["output"].decode(errors="replace")
+
+    def waiting_change(self, tid):
+        """The change of a task that waits for a review: its revision and its text."""
+        task, _, coding = self._coding_task(tid)
+        candidate = self._candidate(task)
+        if not candidate or candidate["review"] or not coding.review:
+            raise ValueError("No change of this task is waiting for a review")
+        revision = candidate["revision"]
+        return revision, self._difference(self.repo.head(revision + "^"), revision)
+
+    def approve(self, tid, revision):
+        """Let a person's approval stand for the review. revision is the change that they have read."""
+        task, *_ = self._coding_task(tid)
+        if task["state"] not in ("QUEUED", "RETRY_WAIT", "BLOCKED", "NEEDS_REVIEW"):
+            raise ValueError("An AI service is reviewing this change right now")
+        with transaction(self.db):
+            if self.waiting_change(tid)[0] != revision:
+                raise ValueError("The change is a different one now. Read it again")
+            candidate = self._candidate(task)
+            if task["state"] != "QUEUED":
+                self.transition(task, "QUEUED", update_attempt=False)
+            attempt = self._claim(task, PERSON)
+            self.db.execute("INSERT INTO reviews VALUES(?,?,?)", (attempt, candidate["id"], json.dumps(
+                {"verdict": "approve", "problems": [], "summary": "Approved by the person in charge"})))
+            self.transition(task, "QUEUED", attempt_status="REVIEWED", reason="review_approved", provider=PERSON,
+                            attempt=attempt, revision=revision)
 
     def _add_feedback(self, task, context):
         """Show the next worker the last wrong answer, also after a restart."""

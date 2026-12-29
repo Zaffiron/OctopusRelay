@@ -100,7 +100,13 @@ PRAGMA user_version=7;
 """
 
 
-VERSION = 7
+MIGRATION_8 = """
+CREATE TABLE handoffs(task INTEGER PRIMARY KEY REFERENCES tasks, base TEXT NOT NULL);
+PRAGMA user_version=8;
+"""
+
+
+VERSION = 8
 
 
 def connect(path):
@@ -131,6 +137,9 @@ def connect(path):
         version = 6
     if version == 6:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_7 + "COMMIT;")
+        version = 7
+    if version == 7:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_8 + "COMMIT;")
     elif version != VERSION:
         raise ValueError("Unsupported database version")
     return db
