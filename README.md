@@ -2,6 +2,7 @@
 
 Local controller for RelayMind Design v1.1. Requires Python 3.10+,
 Git and a POSIX filesystem with advisory locks. No dependencies or API keys.
+Only `check` needs one more program, bubblewrap.
 Use a trusted local Git repository with at least one commit.
 
 From this checkout, try a disposable project:
@@ -173,6 +174,49 @@ completed projects. OpenRouter accepted the key, but the only free text model wi
 zero data retention (`z-ai/glm-5.3:free` at `decart/fp4`) answered every request with
 a 429, so its answers and cost evidence are not confirmed live.
 
+## Sandboxed checks
+
+`check` runs one command on a copy of a commit, cut off from the rest of the
+computer. It is the first part of Phase 3: code written by an AI worker will be
+tested this way before it is accepted. Workers do not write code yet.
+
+```sh
+python3 -m relaymind --repo /path/to/project check "python3 -m unittest"
+```
+
+It prints the result as JSON and exits with 0 only if the command passed.
+`status` is `passed`, `failed`, `timeout` or `memory`. A sandbox that cannot start
+is an error, never a test result. You choose the command. It is split into words
+and no shell reads it.
+
+The sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) 0.8 or
+newer (`sudo apt install bubblewrap` on Ubuntu 24.04 or Debian 12, also inside WSL) on
+an x86-64 or 64-bit ARM Linux. Without it, `check` refuses to run. If Ubuntu blocks
+it with a "uid map" error, install `apparmor-profiles`, copy
+`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` to `/etc/apparmor.d/`
+and load it with `sudo apparmor_parser -r`.
+
+What the command can use:
+
+- A throwaway copy of the commit in `/work`, without Git history, and an empty
+  `/tmp`. Uncommitted changes are not included. Submodules are empty folders.
+- Programs installed under `/usr`, read-only. Show anything else, such as a
+  virtual environment, with `--read-only PATH`. A path that contains the home
+  folder or the repository's Git data is refused.
+- Its own `localhost`. There is no other network, so dependencies must be
+  installed beforehand.
+
+It has no access to the home folder, the repository, API keys, environment
+variables or kernel keyrings. Limits are 300 seconds (`--timeout`), 2048 MiB of memory
+(`--memory`), 512 MiB each for `/work` and `/tmp`, 256 processes, and the last
+64 KiB of output.
+
+Know its limits. The sandbox shares the kernel, so it does not stop a kernel
+exploit. Total memory is sampled ten times a second, so a burst can briefly exceed
+it. The run also stops when the computer has less than 256 MiB available. A
+passing exit code comes from the code under test, so hostile code can claim to
+pass: changes to tests need their own check.
+
 ## Recovery
 
 Each repository has one local controller lease (flock), released on exit.
@@ -192,9 +236,9 @@ repositories and SIGKILL to exercise crash boundaries. These cover process
 termination, not disk loss or power failure.
 
 Future work includes live account qualification, account-wide quota enforcement
-across models and repositories, sandboxed coding worktrees,
-real acceptance suites, automated conflict resolution and the desktop interface. The current lease serializes local batches and does
-not support distributed workers or timeout-based takeover.
+across models and repositories, workers that write code and are checked in the
+sandbox, automated conflict resolution and the desktop interface. The current
+lease serializes local batches and does not support distributed workers or timeout-based takeover.
 
 ## Development with ZCD
 

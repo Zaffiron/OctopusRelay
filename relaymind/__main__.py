@@ -1,13 +1,16 @@
 import argparse
 import json
+import shlex
 import sqlite3
 import subprocess
 import sys
 import time
 
+from . import sandbox
 from .cloud_config import load_cloud_routes
 from .controller import controller
 from .providers import CLASSIFICATIONS
+from .repository import Repository
 from .simulation import simulated_routes
 
 
@@ -47,6 +50,19 @@ def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False,
         sleep(max(0, min(1, retry_at - now)))
 
 
+def check(args):
+    """Run the operator's command on a commit in the sandbox. Touches no project state."""
+    repo = Repository(args.repo)
+    revision = repo.head(args.revision)
+    limits = sandbox.Limits(seconds=args.timeout, memory_bytes=args.memory * sandbox.MIB)
+    outcome = sandbox.run(repo, revision, shlex.split(args.shell_words), limits=limits,
+                          read_only=args.read_only)
+    # JSON escapes control characters, so untrusted output cannot drive the terminal.
+    print(json.dumps({"revision": revision, **vars(outcome),
+                      "output": outcome.output.decode(errors="replace")}, indent=2))
+    raise SystemExit(0 if outcome.status == "passed" else 1)
+
+
 def main():
     parser = argparse.ArgumentParser(description="RelayMind local controller")
     parser.add_argument("--repo", default=".")
@@ -69,8 +85,19 @@ def main():
             mode.add_argument("--provider-config", metavar="PATH",
                               help="load reviewed cloud routes from a local JSON file")
     commands.add_parser("list")
+    checking = commands.add_parser("check", help="run a command on a copy of a commit, in a sandbox")
+    checking.add_argument("shell_words", metavar="command",
+                          help="one quoted argument, such as 'python3 -m unittest'. No shell reads it")
+    checking.add_argument("--revision", default="HEAD")
+    checking.add_argument("--timeout", type=int, default=sandbox.Limits.seconds, metavar="SECONDS")
+    checking.add_argument("--memory", type=int, default=sandbox.Limits.memory_bytes // sandbox.MIB,
+                          metavar="MIB")
+    checking.add_argument("--read-only", action="append", default=[], metavar="PATH",
+                          help="also show this path to the command, for example a virtual environment")
     args = parser.parse_args()
     try:
+        if args.command == "check":
+            check(args)
         if args.command in ("run", "resume"):
             if args.provider_config:
                 routes = load_cloud_routes(args.provider_config)

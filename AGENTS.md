@@ -18,7 +18,7 @@ In the final report, say which search you ran, whether you reused, extended or c
 
 ## In this repository
 
-- The code is Python 3.10+ with no dependencies. The package is named `relaymind`.
+- The code is Python 3.10+ with no dependencies. Only the sandbox needs a program, bubblewrap. Its tests are skipped without it, so install it before changing `sandbox.py`. The package is named `relaymind`.
 - `RelayMind_Design_v1.1.docx` is the design. Its invariants on accepted work, secrets, privacy and zero cost bind every change.
 - Tests mock provider responses. Do not call live providers from tests.
 - `zcd symbol` reads JavaScript only. Use `zcd grep`, `zcd show <file>#<name>` and `zcd context --file <file>` for Python.
