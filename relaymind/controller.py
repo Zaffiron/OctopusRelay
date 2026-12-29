@@ -68,6 +68,13 @@ class Controller:
             raise ValueError("Unknown project")
         return row
 
+    def retry_at(self, pid):
+        row = self.db.execute(
+            "SELECT retry_at FROM tasks WHERE project=? AND state='RETRY_WAIT' ORDER BY id LIMIT 1",
+            (pid,),
+        ).fetchone()
+        return row["retry_at"] if row else None
+
     def pause(self, pid, paused):
         self.project(pid)
         with transaction(self.db):

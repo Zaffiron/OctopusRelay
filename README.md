@@ -60,8 +60,12 @@ as a bounded draft and stays outside checkpoints and events.
 
 When every route is unavailable, the CLI exits with a pending task. A
 `RETRY_WAIT` task reports `retry_at` as Unix seconds in `status`. Run the project
-again at or after that time. `BLOCKED` indicates that currently configured routes
-offer no known retry time. Inspect `events` for the reasons. Access denials and
+again at or after that time, or pass `--wait-for-quota` to `run` or `resume` to
+stay in the foreground and recheck at the next known reset. The wait releases
+the repository lease. A separate `pause` command ends the wait, and Ctrl-C
+leaves the pending task available for the next run. `BLOCKED` indicates that
+currently configured routes offer no known retry time, so the foreground
+command returns. Inspect `events` for the reasons. Access denials and
 429s with unknown reset times park the affected route persistently. Operator
 controls for clearing those conditions are pending.
 
@@ -151,6 +155,22 @@ repositories and SIGKILL to exercise crash boundaries. These cover process
 termination, not disk loss or power failure.
 
 Future work includes live account qualification, account-wide quota enforcement
-across models and repositories, automatic wake-up, sandboxed coding worktrees,
+across models and repositories, sandboxed coding worktrees,
 real acceptance suites, automated conflict resolution and the desktop interface. The current lease serializes local batches and does
 not support distributed workers or timeout-based takeover.
+
+## Development with ZCD
+
+With the ZCD toolkit checked out beside OctopusRelay and Node.js 22 or newer,
+install the toolkit's locked dependencies once. Run these commands from the
+OctopusRelay root.
+
+```sh
+npm --prefix ../zaffirons-compounding-development ci --ignore-scripts
+node ../zaffirons-compounding-development/bin/zcd.js check:config
+node ../zaffirons-compounding-development/bin/zcd.js verify --base main
+python3 -m unittest -v
+```
+
+The project configuration runs each affected Python test file with
+`python3 -m unittest`. Run the full discovery suite before opening a PR.
