@@ -63,8 +63,39 @@ PRAGMA user_version=3;
 """
 
 
+MIGRATION_4 = """
+ALTER TABLE projects ADD COLUMN coding TEXT;
+CREATE TABLE checks(
+    attempt INTEGER PRIMARY KEY REFERENCES attempts, revision TEXT, status TEXT NOT NULL,
+    exit_code INTEGER, seconds REAL, output BLOB NOT NULL
+);
+PRAGMA user_version=4;
+"""
+
+
+MIGRATION_5 = """
+ALTER TABLE checks ADD COLUMN manifest_hash TEXT;
+CREATE TABLE reviews(
+    attempt INTEGER PRIMARY KEY REFERENCES attempts, candidate INTEGER NOT NULL REFERENCES attempts,
+    review TEXT NOT NULL
+);
+CREATE INDEX review_of ON reviews(candidate);
+PRAGMA user_version=5;
+"""
+
+
+MIGRATION_6 = """
+CREATE TABLE dependencies(
+    task INTEGER NOT NULL REFERENCES tasks, needs INTEGER NOT NULL REFERENCES tasks, PRIMARY KEY(task, needs)
+);
+INSERT INTO dependencies SELECT id, dependency FROM tasks WHERE dependency IS NOT NULL;
+PRAGMA user_version=6;
+"""
+
+
 def connect(path):
-    db = sqlite3.connect(path, isolation_level=None)
+    # Tasks that run at the same time have a connection each and take turns to write.
+    db = sqlite3.connect(path, isolation_level=None, timeout=60)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA journal_mode=WAL")
@@ -78,7 +109,16 @@ def connect(path):
         version = 2
     if version == 2:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_3 + "COMMIT;")
-    elif version != 3:
+        version = 3
+    if version == 3:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_4 + "COMMIT;")
+        version = 4
+    if version == 4:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_5 + "COMMIT;")
+        version = 5
+    if version == 5:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_6 + "COMMIT;")
+    elif version != 6:
         raise ValueError("Unsupported database version")
     return db
 

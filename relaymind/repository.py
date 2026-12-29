@@ -1,8 +1,20 @@
 import hashlib
 import os
 import subprocess
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
+
+# More than Git's 3. A reviewer that could not see an import just above the change called it missing.
+DIFF_CONTEXT_LINES = 10
+
+
+@dataclass(frozen=True)
+class File:
+    mode: str
+    blob: str
+    size: int
 
 
 class Repository:
@@ -55,49 +67,143 @@ class Repository:
         digest = hashlib.sha256(f"{base} {tree} {path} {blob}".encode()).hexdigest()
         return revision, digest
 
+    def commit(self, base, task, contents):
+        """Build a commit on base with the given {path: bytes}. No ref points to it yet."""
+        files = self.files(base)
+        entries, blobs = [], {}
+        for path, content in contents.items():
+            mode = files[path].mode if path in files else "100644"
+            blobs[path] = self.git("hash-object", "-w", "--stdin", data=content)
+            entries.append(f"{mode} {blobs[path]}\t{path}".encode())
+        with TemporaryDirectory() as tmp:
+            index = str(Path(tmp) / "index")
+            self.git("read-tree", base, index=index)
+            self.git("update-index", "-z", "--index-info", data=b"".join(entry + b"\0" for entry in entries),
+                     index=index)
+            tree = self.git("write-tree", index=index)
+        # Compare with the base itself, so nothing but the requested files can have changed.
+        after = self.files(tree)
+        if {path for path in files.keys() | after.keys() if files.get(path) != after.get(path)} != set(blobs) or any(
+                after[path].blob != blob for path, blob in blobs.items()):
+            raise ValueError("Unexpected tree change")
+        subject = f"RelayMind task {task['id']}"
+        revision = self.git("commit-tree", tree, "-p", base, "-F", "-",
+                            data=f"{subject}\n\n{task['objective']}\n".encode())
+        listing = " ".join(f"{path} {blob}" for path, blob in sorted(blobs.items()))
+        return revision, hashlib.sha256(f"{base} {tree} {listing}".encode()).hexdigest()
+
+    def rebase(self, base, revision, head):
+        """Carry the change from base to revision over to head. Return ({path: bytes}, paths that conflict).
+
+        Edits to different parts of one text file are combined. Nothing is guessed about the rest.
+        """
+        before, mine, theirs = self.files(base), self.files(revision), self.files(head)
+        contents, conflicts = {}, []
+        for path, content in self.read(mine, [path for path in mine if mine[path] != before.get(path)]):
+            if theirs.get(path) == mine[path]:
+                continue
+            if theirs.get(path) != before.get(path):
+                merged = None
+                if path in before and path in theirs:
+                    versions = [next(self.read(files, [path]))[1] for files in (theirs, before)]
+                    merged = self._merge_file(content, versions[1], versions[0])
+                if merged is None:
+                    conflicts.append(path)
+                    continue
+                content = merged
+            elif path not in before and any(
+                    name.startswith(path + "/") or path.startswith(name + "/") for name in theirs):
+                conflicts.append(path)  # A file here and a folder there, or the reverse.
+                continue
+            contents[path] = content
+        return contents, conflicts
+
+    def _merge_file(self, mine, base, theirs):
+        with TemporaryDirectory() as tmp:
+            paths = [Path(tmp, name) for name in ("mine", "base", "theirs")]
+            for path, content in zip(paths, (mine, base, theirs)):
+                path.write_bytes(content)
+            result = subprocess.run(["git", "merge-file", "-p", "-q", *map(str, paths)], cwd=tmp,
+                                    env=self._environment(), capture_output=True)
+        return None if result.returncode else result.stdout
+
+    def files(self, revision):
+        """Return {path: File} for every file, link and submodule of a commit or tree."""
+        listing = subprocess.run(
+            ["git", "ls-tree", "-r", "-z", "-l", "--full-tree", revision],
+            cwd=self.directory, env=self._environment(), capture_output=True, check=True,
+        ).stdout
+        files = {}
+        for entry in filter(None, listing.split(b"\0")):
+            details, _, name = entry.partition(b"\t")
+            mode, _, blob, size = details.decode().split()
+            files[os.fsdecode(name)] = File(mode, blob, 0 if size == "-" else int(size))
+        return files
+
+    def diff(self, base, revision, paths):
+        """Return the change to some files as text, without running configured diff programs."""
+        if not paths:
+            return ""
+        return subprocess.run(
+            ["git", "--literal-pathspecs", "diff-tree", f"-U{DIFF_CONTEXT_LINES}", "-r", "--text",
+             "--no-ext-diff", "--no-textconv", "--no-color", base, revision, "--", *paths],
+            cwd=self.directory, env=self._environment(), capture_output=True, check=True,
+        ).stdout.decode(errors="replace")
+
+    def read(self, files, paths):
+        """Yield (path, bytes) for some of the given files."""
+        with self._objects([files[path].blob for path in paths]) as reader:
+            for path in paths:
+                yield path, reader.read(self._header(reader, files[path].blob))
+                reader.read(1)
+
+    @contextmanager
+    def _objects(self, blobs):
+        with TemporaryFile() as wanted:
+            wanted.write("".join(blob + "\n" for blob in blobs).encode())
+            wanted.seek(0)
+            with subprocess.Popen(["git", "cat-file", "--batch"], cwd=self.directory, stdin=wanted,
+                                  stdout=subprocess.PIPE, env=self._environment()) as process:
+                yield process.stdout
+
+    @staticmethod
+    def _header(reader, blob):
+        found, _, size = reader.readline().decode().split()
+        if found != blob:
+            raise ValueError("Git returned an unexpected object")
+        return int(size)
+
     def export(self, revision, directory, limit):
         """Write the files of a commit to an empty directory, byte for byte as committed.
 
         git checkout and git archive let .gitattributes in the commit run configured filters
         or leave files out, so neither is used. Submodules become empty folders.
         """
-        listing = subprocess.run(
-            ["git", "ls-tree", "-r", "-z", "-l", "--full-tree", self.head(revision)],
-            cwd=self.directory, env=self._environment(), capture_output=True, check=True,
-        ).stdout
         files, total = [], 0
-        for entry in filter(None, listing.split(b"\0")):
-            details, _, name = entry.partition(b"\t")
-            mode, kind, blob, size = details.split()
-            if any(part.lower() in (b"", b".", b"..", b".git") for part in name.split(b"/")):
+        for name, file in self.files(self.head(revision)).items():
+            if any(part.lower() in ("", ".", "..", ".git") for part in name.split("/")):
                 raise ValueError("The commit contains an unsafe path")
-            path = Path(directory, os.fsdecode(name))
-            if kind == b"commit":
+            path = Path(directory, name)
+            if file.mode == "160000":
                 path.mkdir(parents=True)
                 continue
-            files.append((path, mode, blob))
-            total += -(-int(size) // 4096) * 4096  # Small files still fill whole blocks.
+            files.append((path, file))
+            total += -(-file.size // 4096) * 4096  # Small files still fill whole blocks.
         if total > limit:
             raise ValueError("The commit does not fit in the workspace limit")
         # Links go last, so no file can be written through one.
-        files.sort(key=lambda file: file[1] == b"120000")
-        with TemporaryFile() as wanted:
-            wanted.write(b"".join(blob + b"\n" for _, _, blob in files))
-            wanted.seek(0)
-            with subprocess.Popen(["git", "cat-file", "--batch"], cwd=self.directory, stdin=wanted,
-                                  stdout=subprocess.PIPE, env=self._environment()) as reader:
-                for path, mode, blob in files:
-                    found, _, size = reader.stdout.readline().split()
-                    if found != blob:
-                        raise ValueError("Git returned an unexpected object")
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    if mode == b"120000":
-                        os.symlink(reader.stdout.read(int(size)), os.fsencode(path))
-                    else:
-                        with path.open("xb") as file:
-                            self._copy(reader.stdout, file, int(size))
-                        path.chmod(0o755 if mode == b"100755" else 0o644)
-                    reader.stdout.read(1)
+        files.sort(key=lambda item: item[1].mode == "120000")
+        with self._objects([file.blob for _, file in files]) as reader:
+            for path, file in files:
+                size = self._header(reader, file.blob)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if file.mode == "120000":
+                    os.symlink(reader.read(size), os.fsencode(path))
+                else:
+                    with path.open("xb") as target:
+                        self._copy(reader, target, size)
+                    path.chmod(0o755 if file.mode == "100755" else 0o644)
+                reader.read(1)
 
     @staticmethod
     def _copy(source, target, size):

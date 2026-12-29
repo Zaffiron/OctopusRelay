@@ -11,9 +11,12 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from relaymind.__main__ import main
-from relaymind.cloud_adapters import PLAN_OVERHEAD, RejectRedirects, retry_after
+from relaymind.changes import CODE_MESSAGE, CODE_SCHEMA
+from relaymind.cloud_adapters import OVERHEAD, RejectRedirects, retry_after
 from relaymind.cloud_config import load_cloud_routes
 from relaymind.controller import controller
+from relaymind.providers import ProviderError, Request
+from relaymind.review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from relaymind.supervisor import PLAN_SCHEMA
 
 
@@ -114,7 +117,7 @@ class CloudAdapterTests(unittest.TestCase):
             usage = app.db.execute(
                 "SELECT used FROM quota_charges WHERE dimension='tokens' ORDER BY attempt"
             ).fetchall()
-            self.assertEqual([row[0] for row in usage], [4224, 12])
+            self.assertEqual([row[0] for row in usage], [0, 12])
 
     def test_supervisor_replaced_after_429_then_plan_runs(self):
         self.openrouter["plan_format"] = "json_schema"
@@ -124,8 +127,8 @@ class CloudAdapterTests(unittest.TestCase):
         rate_limit = HTTPError(groq.adapter.url, 429, "Too Many Requests", headers, io.BytesIO(b""))
         plan = self.complete(openrouter.model, content=json.dumps({
             "plan_version": 1, "rationale": "Two parts", "risks": [],
-            "tasks": [{"objective": "first", "depends_on": [], "acceptance": "a"},
-                      {"objective": "second", "depends_on": [1], "acceptance": "b"}]}))
+            "tasks": [{"objective": "first", "depends_on": [], "independent_of": [], "acceptance": "a"},
+                      {"objective": "second", "depends_on": [], "independent_of": [], "acceptance": "b"}]}))
         # The second answer lacks the final newline, as chat models usually send it.
         replies = [rate_limit, plan, self.complete(openrouter.model, content="first\n"),
                    self.complete(openrouter.model, content="second")]
@@ -137,12 +140,47 @@ class CloudAdapterTests(unittest.TestCase):
             self.assertEqual(states, ["ACCEPTED", "COMMITTED", "COMMITTED"])
             reserved = [r[0] for r in app.db.execute(
                 "SELECT used FROM quota_charges WHERE dimension='tokens' AND route=?", (groq.key,))]
-            self.assertEqual(reserved, [4224 + PLAN_OVERHEAD])
+            self.assertEqual(reserved, [0])
         payloads = [json.loads(call.args[0].data) for call in send.call_args_list]
         self.assertEqual(payloads[0]["response_format"], {"type": "json_object"})
         self.assertEqual(payloads[1]["response_format"]["json_schema"]["schema"], PLAN_SCHEMA)
         self.assertEqual(payloads[1]["messages"][1]["content"], "demo")
         self.assertNotIn("response_format", payloads[2])
+
+    def test_groq_reports_a_cut_off_answer_as_a_bad_request(self):
+        route, = self.routes(self.groq)
+        cut_off = {"error": {"code": "json_validate_failed", "failed_generation": "max completion tokens reached"}}
+        for body, expected in ((cut_off, b""), ({"error": {"code": "other"}}, None), ([], None)):
+            for kind in ("code", "work"):
+                error = HTTPError(route.adapter.url, 400, "Bad Request", Message(),
+                                  io.BytesIO(json.dumps(body).encode()))
+                with self.subTest(body=body, kind=kind), \
+                        patch("urllib.request.OpenerDirector.open", side_effect=error):
+                    if expected is not None and kind == "code":
+                        self.assertEqual(route.adapter.invoke(route.model, Request("x", "public", kind)).output, b"")
+                    else:
+                        with self.assertRaises(ProviderError) as caught:
+                            route.adapter.invoke(route.model, Request("x", "public", kind))
+                        self.assertEqual(caught.exception.status, 400)
+
+    def test_code_and_review_requests_carry_instructions_context_and_shape(self):
+        self.openrouter["plan_format"] = "json_schema"
+        route, = self.routes(self.openrouter)
+        for kind, message, schema in (("code", CODE_MESSAGE, CODE_SCHEMA), ("review", REVIEW_MESSAGE, REVIEW_SCHEMA)):
+            with self.subTest(kind), patch("urllib.request.OpenerDirector.open",
+                                           return_value=self.complete(route.model, content="{}")) as send:
+                request = Request("task", "public", kind, "repository")
+                self.assertEqual(route.adapter.invoke(route.model, request).output, b"{}")
+                self.assertEqual(route.adapter.estimate_usage(request)["tokens"], 4224 + OVERHEAD[kind])
+                payload = json.loads(send.call_args.args[0].data)
+                self.assertEqual([m["content"] for m in payload["messages"]], [message, "task\n\nrepository"])
+                self.assertEqual(payload["response_format"]["json_schema"]["schema"], schema)
+                self.assertEqual(send.call_args.kwargs["timeout"], 180)
+
+    def test_two_groq_models_but_one_openrouter_model(self):
+        self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)
+        with self.assertRaisesRegex(ValueError, "one OpenRouter route"):
+            self.routes(self.openrouter, {**self.openrouter, "model": "example/other:free"})
 
     def test_worker_text_must_match_apart_from_final_newline(self):
         route, = self.routes(self.groq)

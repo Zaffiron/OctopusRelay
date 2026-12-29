@@ -4,6 +4,6 @@
   "testDirs": ["tests"],
   "testCommands": { ".py": ["python3", "-m", "unittest"] },
   "fileGuards": {
-    "zcd.config.json": ["tests/test_core.py", "tests/test_routing.py", "tests/test_cloud_adapters.py", "tests/test_supervisor.py", "tests/test_sandbox.py"]
+    "zcd.config.json": ["tests/test_core.py", "tests/test_routing.py", "tests/test_cloud_adapters.py", "tests/test_supervisor.py", "tests/test_sandbox.py", "tests/test_coding.py", "tests/test_review.py", "tests/test_parallel.py"]
   }
 }

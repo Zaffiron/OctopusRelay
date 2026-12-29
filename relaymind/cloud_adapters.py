@@ -9,7 +9,9 @@ from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .changes import CODE_MESSAGE, CODE_SCHEMA
 from .providers import ProviderError, Result, RouteSafetyError
+from .review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from .supervisor import PLAN_MESSAGE, PLAN_SCHEMA
 
 MAX_RESPONSE_BYTES = 1_048_576
@@ -17,13 +19,24 @@ SYSTEM_MESSAGE = (
     "Return the user's message verbatim followed by exactly one newline. "
     "Output the text only, with no markup or explanation."
 )
-RESPONSE_FORMATS = {
-    "json_object": {"type": "json_object"},
-    "json_schema": {"type": "json_schema",
-                    "json_schema": {"name": "plan", "strict": True, "schema": PLAN_SCHEMA}},
-}
-# One token covers at least one byte, so this bounds what planning adds to a reviewed prompt limit.
-PLAN_OVERHEAD = len(PLAN_MESSAGE.encode()) + len(json.dumps(RESPONSE_FORMATS["json_schema"]))
+# Requests that ask for JSON, by kind: the instructions and the shape of the answer.
+STRUCTURED = {"plan": (PLAN_MESSAGE, PLAN_SCHEMA), "code": (CODE_MESSAGE, CODE_SCHEMA),
+              "review": (REVIEW_MESSAGE, REVIEW_SCHEMA)}
+
+
+def response_format(kind, plan_format):
+    if plan_format == "json_object":
+        return {"type": "json_object"}
+    return {"type": "json_schema",
+            "json_schema": {"name": kind, "strict": True, "schema": STRUCTURED[kind][1]}}
+
+
+# One token covers at least one byte, so this bounds what the longer instructions add to a
+# reviewed prompt limit.
+OVERHEAD = {kind: len(message.encode()) + len(json.dumps(response_format(kind, "json_schema")))
+            for kind, (message, _) in STRUCTURED.items()}
+# Writing and judging code takes longer than the short answers of other requests.
+TIMEOUT_SECONDS = {"code": 180, "review": 180}
 # OpenRouter's longest limit is one day. A later reset time is not credible.
 MAX_RESET_SECONDS = 2 * 86400
 
@@ -65,11 +78,14 @@ class ChatAdapter:
         return {
             "requests": 1,
             "tokens": self._prompt_token_limit + self._completion_token_limit
-            + (PLAN_OVERHEAD if request.kind == "plan" else 0),
+            + OVERHEAD.get(request.kind, 0),
         }
 
     def _retry_delay(self, headers, now):
         return retry_after(headers.get("Retry-After"), now) if headers else None
+
+    def _is_invalid_answer(self, error):
+        return False
 
     def _options(self):
         return {}
@@ -86,19 +102,19 @@ class ChatAdapter:
             not 33 <= ord(char) <= 126 for char in credential
         ):
             raise ProviderError(401)
-        planning = request.kind == "plan"
+        structured = STRUCTURED.get(request.kind)
         payload = {
             "model": model,
             "messages": [
-                {"role": "system", "content": PLAN_MESSAGE if planning else SYSTEM_MESSAGE},
-                {"role": "user", "content": request.objective},
+                {"role": "system", "content": structured[0] if structured else SYSTEM_MESSAGE},
+                {"role": "user", "content": request.text},
             ],
             "stream": False,
             self.completion_limit_field: self._completion_token_limit,
             **self._options(),
         }
-        if planning:
-            payload["response_format"] = RESPONSE_FORMATS[self._plan_format]
+        if structured:
+            payload["response_format"] = response_format(request.kind, self._plan_format)
         http_request = Request(
             self.url, data=json.dumps(payload).encode(), method="POST",
             headers={"Authorization": f"Bearer {credential}", "Content-Type": "application/json",
@@ -107,11 +123,14 @@ class ChatAdapter:
                      "User-Agent": "relaymind/0.1"},
         )
         try:
-            with self._opener.open(http_request, timeout=30) as response:
+            with self._opener.open(http_request, timeout=TIMEOUT_SECONDS.get(request.kind, 30)) as response:
                 delay = self._retry_delay(response.headers, time.time())
                 body = response.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as error:
             try:
+                if structured and self._is_invalid_answer(error):
+                    # The model's fault, not the request's: count it as an answer, so retries end.
+                    return Result(b"")
                 delay = self._retry_delay(error.headers, time.time())
                 raise ProviderError(error.code, retry_after=delay) from None
             finally:
@@ -144,7 +163,7 @@ class ChatAdapter:
             if not isinstance(content, str):
                 raise ValueError
             # Chat models usually drop the final newline. Every other byte must still match.
-            if not planning and not content.endswith("\n"):
+            if not structured and not content.endswith("\n"):
                 content += "\n"
             output = content.encode()
         except (KeyError, IndexError, TypeError, ValueError):
@@ -156,6 +175,15 @@ class ChatAdapter:
 
 class GroqAdapter(ChatAdapter):
     url = "https://api.groq.com/openai/v1/chat/completions"
+
+    def _is_invalid_answer(self, error):
+        # Groq answers 400 when the model's JSON is wrong or cut off by the completion limit.
+        if error.code != 400:
+            return False
+        try:
+            return json.loads(error.read(MAX_RESPONSE_BYTES))["error"]["code"] == "json_validate_failed"
+        except (OSError, HTTPException, ValueError, RecursionError, KeyError, TypeError):
+            return False
 
 
 class OpenRouterAdapter(ChatAdapter):

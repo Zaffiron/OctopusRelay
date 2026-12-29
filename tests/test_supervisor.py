@@ -5,16 +5,17 @@ import unittest
 
 from relaymind.providers import ProviderError, Result
 from relaymind.supervisor import (MAX_OBJECTIVE_BYTES, MAX_PROPOSAL_BYTES, MAX_TASKS, ProposalError,
-                                  parse_proposal)
+                                  needs, parse_proposal)
 from tests import test_routing
 
 
-def task(objective, *needs):
-    return {"objective": objective, "depends_on": list(needs), "acceptance": "done"}
+def task(objective, *independent_of, needs=()):
+    return {"objective": objective, "depends_on": list(needs), "independent_of": list(independent_of),
+            "acceptance": "done"}
 
 
 def proposal(*tasks, **changes):
-    return {"plan_version": 1, "tasks": list(tasks) or [task("one"), task("two", 1)],
+    return {"plan_version": 1, "tasks": list(tasks) or [task("one"), task("two")],
             "rationale": "because", "risks": ["none known"], **changes}
 
 
@@ -44,6 +45,10 @@ class ProposalTests(unittest.TestCase):
     def test_accepts_a_valid_proposal(self):
         self.assertEqual(parse_proposal(json.dumps(proposal()).encode(), 1), proposal())
 
+    def test_a_task_waits_for_all_earlier_ones_that_it_does_not_call_independent(self):
+        self.assertEqual(needs(proposal(task("a"), task("b", 1), task("c"), task("d", 2, 3), task("e", 1, 2, needs=[2]))),
+                         [[], [], [1, 2], [1], [2, 3, 4]])
+
     def test_rejects_malformed_or_unauthorized_proposals(self):
         extra = {**task("one"), "command": "rm"}
         cases = {
@@ -62,7 +67,8 @@ class ProposalTests(unittest.TestCase):
             "proposal_invalid_dependency": [
                 proposal(task("one", 1)), proposal(task("one", 2), task("two")), proposal(task("one", 0)),
                 proposal(task("one"), task("two", 1, 1)), proposal(task("one"), task("two", True)),
-                proposal({**task("one"), "depends_on": None})],
+                proposal({**task("one"), "independent_of": None}),
+                proposal(task("one", needs=[1])), proposal({**task("one"), "depends_on": None})],
         }
         for reason, answers in cases.items():
             for answer in answers:

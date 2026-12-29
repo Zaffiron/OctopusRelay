@@ -5,16 +5,17 @@ import sqlite3
 import subprocess
 import sys
 import time
+from pathlib import Path, PurePosixPath
 
 from . import sandbox
 from .cloud_config import load_cloud_routes
-from .controller import controller
+from .controller import Coding, controller
 from .providers import CLASSIFICATIONS
 from .repository import Repository
 from .simulation import simulated_routes
 
 
-def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False,
+def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False, parallel=1,
                 clock=time.time, sleep=time.sleep):
     """Run one batch at a time and release the repository lease before waiting."""
     waiting_until = None
@@ -32,7 +33,7 @@ def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False,
                 retry_at = None
             now = clock()
             if retry_at is None or retry_at <= now:
-                if app.run(pid, single_step=True):
+                if app.run(pid, single_step=True, parallel=parallel):
                     waiting_until = None
                     continue
                 if not wait_for_quota or app.project(pid)["paused"]:
@@ -73,12 +74,24 @@ def main():
                       help="set the tasks yourself; without steps, an AI supervisor plans a zero-cost project")
     plan.add_argument("--routing", choices=("offline", "zero-cost"), default="offline")
     plan.add_argument("--privacy", choices=CLASSIFICATIONS, default="private")
+    plan.add_argument("--check", metavar="COMMAND",
+                      help="let workers change files, and accept a change when this command passes in the sandbox")
+    plan.add_argument("--allow", action="append", default=[], metavar="PATH",
+                      help="with --check, only this folder or file may change")
+    plan.add_argument("--edit-tests", action="store_true",
+                      help="with --check, existing tests and test settings may change too")
+    plan.add_argument("--no-review", action="store_true",
+                      help="with --check, accept changes without the approval of a second model")
+    plan.add_argument("--read-only", action="append", default=[], metavar="PATH",
+                      help="with --check, also show this path to the command")
     for name in ("run", "pause", "resume", "status", "events"):
         command = commands.add_parser(name)
         command.add_argument("project", type=int)
         if name in ("run", "resume"):
             command.add_argument("--wait-for-quota", action="store_true",
                                  help="stay in the foreground and retry at known quota resets")
+            command.add_argument("--parallel", type=int, choices=range(1, 9), default=2, metavar="N",
+                                 help="work on up to N independent tasks at a time, 1 to 8 (default 2)")
             mode = command.add_mutually_exclusive_group()
             mode.add_argument("--simulate-providers", action="store_true",
                               help="enable two local provider simulators for zero-cost projects")
@@ -104,14 +117,20 @@ def main():
             else:
                 routes = simulated_routes() if args.simulate_providers else ()
             run_project(args.repo, args.project, routes, resume=args.command == "resume",
-                        wait_for_quota=args.wait_for_quota)
+                        wait_for_quota=args.wait_for_quota, parallel=args.parallel)
         with controller(args.repo) as app:
             if args.command == "list":
                 rows = app.db.execute("SELECT * FROM projects ORDER BY id")
                 print(json.dumps([dict(row) for row in rows], indent=2))
                 return
             if args.command == "plan":
-                pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy,
+                if args.check is None and (args.allow or args.edit_tests or args.no_review or args.read_only):
+                    raise ValueError("--allow, --edit-tests, --no-review and --read-only need --check")
+                coding = None if args.check is None else Coding(
+                    shlex.split(args.check), [str(Path(path).absolute()) for path in args.read_only],
+                    [str(PurePosixPath(path)) for path in args.allow], args.edit_tests,
+                    not args.no_review)
+                pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy, coding=coding,
                                supervise=args.routing == "zero-cost" and not args.step)
             else:
                 pid = args.project
@@ -123,16 +142,23 @@ def main():
             if args.command == "pause":
                 app.pause(pid, True)
             tasks = app.db.execute(
-                """SELECT id,kind,objective,dependency,state,fence,retry_at,revision,evidence FROM tasks
+                """SELECT id,kind,objective,state,fence,retry_at,revision,evidence FROM tasks
                    LEFT JOIN checkpoints ON tasks.id=checkpoints.task WHERE project=? ORDER BY id""",
                 (pid,),
             )
             result = [dict(row) for row in tasks]
+            for task in result:
+                task["needs"] = [row[0] for row in app.db.execute(
+                    "SELECT needs FROM dependencies WHERE task=? ORDER BY needs", (task["id"],))]
+                if task["state"] == "NEEDS_REVIEW":
+                    task["rejected"] = app.rejected(task["id"])
             accepted = app.db.execute(
                 "SELECT version,supervisor,proposal FROM plans WHERE project=? ORDER BY version DESC", (pid,)
             ).fetchone()
             supervised = {"plan": {**accepted, "proposal": json.loads(accepted["proposal"])}} if accepted else {}
-            print(json.dumps({**app.project(pid), **supervised, "tasks": result}, indent=2))
+            stored = app.project(pid)
+            coding = json.loads(stored["coding"]) if stored["coding"] else None
+            print(json.dumps({**stored, **supervised, "coding": coding, "tasks": result}, indent=2))
             if args.command in ("run", "resume") and args.wait_for_quota and any(
                 task["state"] == "BLOCKED" for task in result
             ):

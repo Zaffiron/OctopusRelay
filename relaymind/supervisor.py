@@ -12,29 +12,35 @@ MAX_NOTE_CHARACTERS = 4000
 MAX_REJECTED_PROPOSALS = 3
 
 PLAN_MESSAGE = f"""\
-You plan work for a controller that runs tasks one at a time, in the order you list them.
+You plan work for a controller that runs tasks in the order you list them. It can run tasks at the
+same time if you say that they are independent. They then do not see each other's results.
 Split the user's goal into the fewest tasks that complete it, at most {MAX_TASKS}.
 Reply with one JSON object only, with exactly these keys:
 "plan_version": 1
 "tasks": a nonempty list of objects with exactly these keys:
   "objective": one line of plain text that a worker can follow alone, at most {MAX_OBJECTIVE_BYTES} bytes
-  "depends_on": numbers of earlier tasks that this one needs, counting from 1, or []
+  "depends_on": numbers of earlier tasks, counting from 1, whose result this one uses or whose files
+    it changes too, or []
+  "independent_of": numbers of all other earlier tasks, which can run at the same time as this one, or []
+    For example, if tasks 1 and 2 add unrelated modules and task 3 uses both, task 2 has depends_on []
+    and independent_of [1], and task 3 has depends_on [1, 2] and independent_of []
   "acceptance": how to tell that the task is done
 "rationale": why the work is split this way
 "risks": a list of unresolved risks, or []
 Never include passwords, keys or other secrets."""
 
 
-def _object(**properties):
+def object_schema(**properties):
     return {"type": "object", "properties": properties, "required": list(properties),
             "additionalProperties": False}
 
 
-PLAN_SCHEMA = _object(
+PLAN_SCHEMA = object_schema(
     plan_version={"type": "integer"},
-    tasks={"type": "array", "items": _object(
+    tasks={"type": "array", "items": object_schema(
         objective={"type": "string"},
         depends_on={"type": "array", "items": {"type": "integer"}},
+        independent_of={"type": "array", "items": {"type": "integer"}},
         acceptance={"type": "string"},
     )},
     rationale={"type": "string"},
@@ -58,8 +64,7 @@ def _note(value):
 def parse_proposal(output, version):
     """Return the proposal, or raise ProposalError. Nothing is repaired or guessed.
 
-    A task may depend only on tasks listed before it, so a valid list has no cycles
-    and is already in an order that can run.
+    A task can only name tasks listed before it, so a valid list has no cycles.
     """
     _require(len(output) <= MAX_PROPOSAL_BYTES, "proposal_too_large")
     try:
@@ -84,7 +89,18 @@ def parse_proposal(output, version):
                  and objective.isprintable() and len(objective.encode()) <= MAX_OBJECTIVE_BYTES,
                  "proposal_invalid_objective")
         _require(not CREDENTIAL_MARKER.search(objective), "proposal_contains_secret")
-        needs = task["depends_on"]
-        _require(isinstance(needs, list) and all(type(n) is int and 1 <= n < number for n in needs)
-                 and len(set(needs)) == len(needs), "proposal_invalid_dependency")
+        for others in (task["depends_on"], task["independent_of"]):
+            _require(isinstance(others, list) and all(type(n) is int and 1 <= n < number for n in others)
+                     and len(set(others)) == len(others), "proposal_invalid_dependency")
     return proposal
+
+
+def needs(proposal):
+    """For each task, the numbers of the earlier tasks that it waits for.
+
+    Those are all that it does not clearly call independent. A planner that forgets or confuses a
+    dependency then costs time, and not two parts that do not fit together.
+    """
+    return [[earlier for earlier in range(1, number)
+             if earlier in task["depends_on"] or earlier not in task["independent_of"]]
+            for number, task in enumerate(proposal["tasks"], 1)]

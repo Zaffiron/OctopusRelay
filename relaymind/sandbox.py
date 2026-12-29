@@ -82,7 +82,7 @@ def run(repo, revision, command, *, limits=Limits(), read_only=()):
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise SandboxError("The sandbox needs bubblewrap. Install the package named bubblewrap")
-    shared = [_shared_path(path, repo) for path in read_only]
+    shared = [shared_path(path, repo) for path in read_only]
     with TemporaryDirectory(prefix="relaymind-") as tmp:
         snapshot, etc = Path(tmp, "snapshot"), Path(tmp, "etc")
         snapshot.mkdir()
@@ -101,7 +101,7 @@ def run(repo, revision, command, *, limits=Limits(), read_only=()):
                                   *_limited(command, limits)], limits, identity)
 
 
-def _shared_path(path, repo):
+def shared_path(path, repo):
     path = os.path.abspath(path)
     real = Path(path).resolve()
     if not real.exists():

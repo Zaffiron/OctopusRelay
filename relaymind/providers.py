@@ -5,10 +5,13 @@ from dataclasses import dataclass, field
 from typing import Mapping, Protocol
 
 CLASSIFICATIONS = ("public", "private", "confidential", "secret")
-CREDENTIAL_MARKER = re.compile(
+CREDENTIAL_KEYS = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|gsk_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|"
-    r"AKIA[A-Z0-9]{16})\b|"
+    r"AKIA[A-Z0-9]{16})\b"
+)
+CREDENTIAL_MARKER = re.compile(
+    CREDENTIAL_KEYS.pattern + r"|"
     r"(?i:\b(?:password|api[_ -]?key|token|secret)\s*[:=]\s*\S+|"
     r"\bauthorization\s*:\s*bearer\s+\S+)"
 )
@@ -18,7 +21,12 @@ CREDENTIAL_MARKER = re.compile(
 class Request:
     objective: str
     classification: str
-    kind: str = "work"  # "plan" asks a supervisor to split the objective into tasks.
+    kind: str = "work"  # "plan" asks for tasks, "code" for file changes, "review" for a verdict on one, "work" for the text.
+    context: str = ""  # Repository material, already cleared of files that look like secrets.
+
+    @property
+    def text(self):
+        return f"{self.objective}\n\n{self.context}" if self.context else self.objective
 
 
 @dataclass(frozen=True)
@@ -97,7 +105,8 @@ def policy_rejection(route, request, now):
     if (route.paid_fallback is not False or route.model not in route.free_models
             or not route.pricing_reference.strip() or not now < route.free_until):
         return "free_route_unverified"
-    if request.classification not in CLASSIFICATIONS[:-1] or CREDENTIAL_MARKER.search(request.objective):
+    if request.classification not in CLASSIFICATIONS[:-1] or (
+            CREDENTIAL_MARKER.search(request.objective) or CREDENTIAL_KEYS.search(request.context)):
         return "secret_or_unclassified"
     review = route.review
     if (not review or not review.reference.strip() or not now < review.valid_until
@@ -111,6 +120,6 @@ def policy_rejection(route, request, now):
         or not all((review.subprocessors, review.region, review.deletion))
     ):
         return "private_data_terms_unverified"
-    if len(request.objective.encode()) > route.context_bytes:
+    if len(request.text.encode()) > route.context_bytes:
         return "context_too_large"
     return None
