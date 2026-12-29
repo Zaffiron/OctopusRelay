@@ -18,7 +18,7 @@ class SimulatedProvider:
         if request.kind == "plan":
             return Result(json.dumps({
                 "plan_version": 1,
-                "tasks": [{"objective": request.objective, "depends_on": [], "acceptance": "Simulated"}],
+                "tasks": [{"objective": request.objective, "depends_on": [], "independent_of": [], "acceptance": "Simulated"}],
                 "rationale": "The simulator keeps the goal as one task", "risks": [],
             }).encode())
         if request.kind == "code":

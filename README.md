@@ -126,6 +126,24 @@ before it spends a request. `--no-review` leaves the review out.
 - Reviewers miss faults and raise false alarms. Give the stronger model a lower priority, so that
   it usually reviews and the other one writes.
 
+### Several tasks at the same time
+
+`run` and `resume` work on up to two independent tasks at a time. `--parallel N` sets another
+limit from 1 to 8, and `--parallel 1` turns this off. Only projects with `--check` do this.
+
+- The supervisor names, for each task, which earlier ones it depends on and which it is
+  independent of. A task waits for every earlier one that is not clearly called independent, so a
+  careless plan costs time and not correctness. Steps given with `--step` always run in order.
+- Each route answers one request at a time, so more routes allow more tasks to overlap.
+- Each task starts from the newest accepted commit. If another task was accepted in the meantime,
+  its change is moved on top of that and the check runs again. It is not reviewed again.
+- If both changed the same lines, or the check fails for the combination, the task is done again
+  on top of the accepted work. That does not count as a wrong answer.
+- A task that stops with `NEEDS_REVIEW` holds up only the tasks that need it. `status` lists
+  those needs for each task.
+- `pause` and `status` wait until the tasks that are running have ended.
+- Each check may use up to 2 GiB of memory. On a small computer, use `--parallel 1`.
+
 ## Zero-cost routing simulation
 
 In the disposable repository above, create a second project to exercise Phase 2.
@@ -227,7 +245,7 @@ Replace them only after verifying the actual route. To configure Groq, use
 - On Groq, prefer `json_schema` with `openai/gpt-oss-20b`. In the live test of
   2026-12-29 one of its 7 plans in `json_object` mode left out required fields and
   was rejected. All 6 plans in `json_schema` mode were valid. The sample is small.
-- A planning request reserves about 1,300 tokens more than the configured
+- A planning request reserves about 1,700 tokens more than the configured
   limits, for its longer instructions. Reasoning models spend part of the
   completion limit on thinking, so 2048 is a safer value for them than 128.
 - Workers that change code need more room than the text example above, such as
@@ -266,6 +284,12 @@ run had accepted. The 120b model rejected all 4. The 20b model rejected 2, got a
 approved the last at first but rejected it when asked again with clearer instructions. Both named
 the rounding fault. Neither said that the requested tests were missing. Both wrongly called an
 import missing until the request showed more lines around each change. The sample is small.
+
+Live runs with two tasks at a time, on the same day and with the same two models: a goal with
+three modules took about two minutes, twice. Much of that was waiting for Groq's per-minute
+limits. In the first run one clash was redone and one rejected change was repaired, but the planner
+had missed a dependency, so two modules passed every test and did not fit together. Since then a
+task waits unless the plan clearly calls it independent, and the second run fitted together.
 
 Live status on 2026-12-29, with free accounts and public text: Groq planned and
 completed projects. OpenRouter accepted the key, but the only free text model with

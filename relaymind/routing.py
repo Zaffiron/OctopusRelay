@@ -35,19 +35,28 @@ class Router:
             raise ValueError("Routes require an explicit model")
         self.routes = sorted(routes, key=lambda route: (-route.priority, route.key))
 
-    def select(self, task, request_for, excluded, barred=()):
-        """request_for(route) builds the request, because routes accept different amounts of context.
+    def clone(self, db):
+        """The same routes for another database connection."""
+        return Router(db, self.routes, clock=self.clock, jitter=self.jitter)
 
+    def recover(self):
+        """Charge the reservations of interrupted requests in full.
+
+        Only for the start of a run: under the repository lease no request can be in progress then.
+        """
+        self.db.execute(
+            """UPDATE quota_charges SET used=reserved, reserved=0, settled_at=?
+               WHERE settled_at IS NULL""", (self.clock(),)
+        )
+
+    def select(self, task, request_for, excluded, barred=()):
+        """Return (admission, retry time, whether to wait for a route that is answering another task).
+
+        request_for(route) builds the request, because routes accept different amounts of context.
         excluded routes failed in this run and may be tried again later. barred ones never fit this request.
         """
         now = self.clock()
-        # A reservation left by any project belongs to an interrupted request.
-        # Under the repository lease there can be no other dispatch in progress.
-        self.db.execute(
-            """UPDATE quota_charges SET used=reserved, reserved=0, settled_at=?
-               WHERE settled_at IS NULL""", (now,)
-        )
-        deadlines = []
+        deadlines, skipped, busy = [], [], False
         for route in self.routes:
             request = request_for(route)
             reason = "wrote_the_change" if route.key in barred else policy_rejection(route, request, now)
@@ -61,15 +70,25 @@ class Router:
                     reason = "cooldown"
                 elif route.key in excluded:
                     reason = "attempted_this_run"
+                elif self.db.execute("SELECT 1 FROM quota_charges WHERE route=? AND settled_at IS NULL",
+                                     (route.key,)).fetchone():
+                    # One request at a time for each route. That also keeps the quota sums exact.
+                    reason, busy = "answering_another_task", True
                 else:
                     reason, deadline, usage = self.check_quota(route, request, now)
                     if reason is None:
-                        return Admission(route, request, usage, now), None
+                        self._log_skipped(task, skipped)
+                        return Admission(route, request, usage, now), None, False
             if deadline is not None:
                 deadlines.append(deadline)
-            event(self.db, task["project"], "ROUTE_SKIPPED", task=task["id"],
-                  route=route.key, reason=reason, retry_at=deadline)
-        return None, min(deadlines, default=None)
+            skipped.append({"route": route.key, "reason": reason, "retry_at": deadline})
+        if not busy:
+            self._log_skipped(task, skipped)
+        return None, min(deadlines, default=None), busy
+
+    def _log_skipped(self, task, skipped):
+        for details in skipped:
+            event(self.db, task["project"], "ROUTE_SKIPPED", task=task["id"], **details)
 
     def check_quota(self, route, request, now):
         if "requests" not in route.quotas or any(

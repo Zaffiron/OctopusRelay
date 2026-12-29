@@ -84,8 +84,18 @@ PRAGMA user_version=5;
 """
 
 
+MIGRATION_6 = """
+CREATE TABLE dependencies(
+    task INTEGER NOT NULL REFERENCES tasks, needs INTEGER NOT NULL REFERENCES tasks, PRIMARY KEY(task, needs)
+);
+INSERT INTO dependencies SELECT id, dependency FROM tasks WHERE dependency IS NOT NULL;
+PRAGMA user_version=6;
+"""
+
+
 def connect(path):
-    db = sqlite3.connect(path, isolation_level=None)
+    # Tasks that run at the same time have a connection each and take turns to write.
+    db = sqlite3.connect(path, isolation_level=None, timeout=60)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA journal_mode=WAL")
@@ -105,7 +115,10 @@ def connect(path):
         version = 4
     if version == 4:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_5 + "COMMIT;")
-    elif version != 5:
+        version = 5
+    if version == 5:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_6 + "COMMIT;")
+    elif version != 6:
         raise ValueError("Unsupported database version")
     return db
 

@@ -15,7 +15,7 @@ from .repository import Repository
 from .simulation import simulated_routes
 
 
-def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False,
+def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False, parallel=1,
                 clock=time.time, sleep=time.sleep):
     """Run one batch at a time and release the repository lease before waiting."""
     waiting_until = None
@@ -33,7 +33,7 @@ def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False,
                 retry_at = None
             now = clock()
             if retry_at is None or retry_at <= now:
-                if app.run(pid, single_step=True):
+                if app.run(pid, single_step=True, parallel=parallel):
                     waiting_until = None
                     continue
                 if not wait_for_quota or app.project(pid)["paused"]:
@@ -90,6 +90,8 @@ def main():
         if name in ("run", "resume"):
             command.add_argument("--wait-for-quota", action="store_true",
                                  help="stay in the foreground and retry at known quota resets")
+            command.add_argument("--parallel", type=int, choices=range(1, 9), default=2, metavar="N",
+                                 help="work on up to N independent tasks at a time, 1 to 8 (default 2)")
             mode = command.add_mutually_exclusive_group()
             mode.add_argument("--simulate-providers", action="store_true",
                               help="enable two local provider simulators for zero-cost projects")
@@ -115,7 +117,7 @@ def main():
             else:
                 routes = simulated_routes() if args.simulate_providers else ()
             run_project(args.repo, args.project, routes, resume=args.command == "resume",
-                        wait_for_quota=args.wait_for_quota)
+                        wait_for_quota=args.wait_for_quota, parallel=args.parallel)
         with controller(args.repo) as app:
             if args.command == "list":
                 rows = app.db.execute("SELECT * FROM projects ORDER BY id")
@@ -140,12 +142,14 @@ def main():
             if args.command == "pause":
                 app.pause(pid, True)
             tasks = app.db.execute(
-                """SELECT id,kind,objective,dependency,state,fence,retry_at,revision,evidence FROM tasks
+                """SELECT id,kind,objective,state,fence,retry_at,revision,evidence FROM tasks
                    LEFT JOIN checkpoints ON tasks.id=checkpoints.task WHERE project=? ORDER BY id""",
                 (pid,),
             )
             result = [dict(row) for row in tasks]
             for task in result:
+                task["needs"] = [row[0] for row in app.db.execute(
+                    "SELECT needs FROM dependencies WHERE task=? ORDER BY needs", (task["id"],))]
                 if task["state"] == "NEEDS_REVIEW":
                     task["rejected"] = app.rejected(task["id"])
             accepted = app.db.execute(

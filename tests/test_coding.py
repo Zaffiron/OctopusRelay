@@ -353,7 +353,7 @@ class CodingTests(CodingCase):
 
     def test_supervisor_sees_the_repository_and_its_criteria_reach_the_worker(self):
         plan = {"plan_version": 1, "rationale": "", "risks": [], "tasks": [
-            {"objective": "fix double", "depends_on": [], "acceptance": "double(2) is 4"}]}
+            {"objective": "fix double", "depends_on": [], "independent_of": [], "acceptance": "double(2) is 4"}]}
         worker = CodeWorker(plan, FIX)
         with self.app(self.route("one", worker)) as app:
             pid = app.plan("make it work", [], policy="zero-cost", supervise=True, coding=Coding(CHECK.split()))

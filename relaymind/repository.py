@@ -78,7 +78,8 @@ class Repository:
         with TemporaryDirectory() as tmp:
             index = str(Path(tmp) / "index")
             self.git("read-tree", base, index=index)
-            self.git("update-index", "-z", "--index-info", data=b"\0".join(entries) + b"\0", index=index)
+            self.git("update-index", "-z", "--index-info", data=b"".join(entry + b"\0" for entry in entries),
+                     index=index)
             tree = self.git("write-tree", index=index)
         # Compare with the base itself, so nothing but the requested files can have changed.
         after = self.files(tree)
@@ -90,6 +91,41 @@ class Repository:
                             data=f"{subject}\n\n{task['objective']}\n".encode())
         listing = " ".join(f"{path} {blob}" for path, blob in sorted(blobs.items()))
         return revision, hashlib.sha256(f"{base} {tree} {listing}".encode()).hexdigest()
+
+    def rebase(self, base, revision, head):
+        """Carry the change from base to revision over to head. Return ({path: bytes}, paths that conflict).
+
+        Edits to different parts of one text file are combined. Nothing is guessed about the rest.
+        """
+        before, mine, theirs = self.files(base), self.files(revision), self.files(head)
+        contents, conflicts = {}, []
+        for path, content in self.read(mine, [path for path in mine if mine[path] != before.get(path)]):
+            if theirs.get(path) == mine[path]:
+                continue
+            if theirs.get(path) != before.get(path):
+                merged = None
+                if path in before and path in theirs:
+                    versions = [next(self.read(files, [path]))[1] for files in (theirs, before)]
+                    merged = self._merge_file(content, versions[1], versions[0])
+                if merged is None:
+                    conflicts.append(path)
+                    continue
+                content = merged
+            elif path not in before and any(
+                    name.startswith(path + "/") or path.startswith(name + "/") for name in theirs):
+                conflicts.append(path)  # A file here and a folder there, or the reverse.
+                continue
+            contents[path] = content
+        return contents, conflicts
+
+    def _merge_file(self, mine, base, theirs):
+        with TemporaryDirectory() as tmp:
+            paths = [Path(tmp, name) for name in ("mine", "base", "theirs")]
+            for path, content in zip(paths, (mine, base, theirs)):
+                path.write_bytes(content)
+            result = subprocess.run(["git", "merge-file", "-p", "-q", *map(str, paths)], cwd=tmp,
+                                    env=self._environment(), capture_output=True)
+        return None if result.returncode else result.stdout
 
     def files(self, revision):
         """Return {path: File} for every file, link and submodule of a commit or tree."""

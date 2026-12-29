@@ -127,8 +127,8 @@ class CloudAdapterTests(unittest.TestCase):
         rate_limit = HTTPError(groq.adapter.url, 429, "Too Many Requests", headers, io.BytesIO(b""))
         plan = self.complete(openrouter.model, content=json.dumps({
             "plan_version": 1, "rationale": "Two parts", "risks": [],
-            "tasks": [{"objective": "first", "depends_on": [], "acceptance": "a"},
-                      {"objective": "second", "depends_on": [1], "acceptance": "b"}]}))
+            "tasks": [{"objective": "first", "depends_on": [], "independent_of": [], "acceptance": "a"},
+                      {"objective": "second", "depends_on": [], "independent_of": [], "acceptance": "b"}]}))
         # The second answer lacks the final newline, as chat models usually send it.
         replies = [rate_limit, plan, self.complete(openrouter.model, content="first\n"),
                    self.complete(openrouter.model, content="second")]
