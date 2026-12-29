@@ -47,6 +47,7 @@ On the page you can:
 - **Create a project:** say what should be done, how private it is, and which command tests the code.
 - **Follow it:** the progress, the order of the tasks, who works on each and who approved it. You can run, pause and resume it.
 - **Try a stopped task again**, with a hint that the AI models get to read.
+- **Do a task in any AI chat, or approve a change yourself.** See [below](#use-your-own-ai-chat-or-approve-a-change-yourself).
 - **Read the result and put it into your files.** That merges it into the folder's current branch, and changes nothing if it does not fit.
 - **Manage AI services:** add, change, turn off or remove them, and see whether each is ready, which data it may see
   and what is left of its quotas. These count the use in the chosen folder only. You confirm the free plan and the terms yourself, for 90 days at a time.
@@ -144,8 +145,8 @@ git merge refs/relaymind/<uuid>
 
 A change needs the approval of a model other than the one that wrote it. The same
 model at another provider does not count. So configure routes with at least two
-different models, for example two Groq models. With fewer, `run` stops with an error
-before it spends a request. `--no-review` leaves the review out.
+different models, for example two Groq models. With only one, `run` stops with an error
+before it spends a request. You can also [approve a change yourself](#use-your-own-ai-chat-or-approve-a-change-yourself). `--no-review` leaves the review out.
 
 - The reviewer gets the task, the changes, the end of the check's output and the
   matching files. The privacy, price and quota rules are those of any other request.
@@ -159,6 +160,25 @@ before it spends a request. `--no-review` leaves the review out.
 - A review costs at least one more request per task.
 - Reviewers miss faults and raise false alarms. Give the stronger model a lower priority, so that
   it usually reviews and the other one writes.
+
+### Use your own AI chat, or approve a change yourself
+
+The page has two more buttons on a task. Both work without any AI service set up, as long as the project was
+created with your own tasks (under "More settings"): splitting a goal into tasks still needs a service.
+
+**Use your own AI chat** gives you the task as a prompt. Copy it into any chat, paste the whole answer back and
+name the model that wrote it.
+
+- No service works on the task until you paste an answer or choose "Give it back". Other tasks go on.
+- The prompt has the goal, the task and matching files. Files that look like they hold secrets are left out. What
+  the chat does with the rest is up to you: the privacy and price rules only cover the services that you set up.
+- The answer is treated like any other. It is checked in the sandbox and then reviewed by a model with another name.
+- If it does not work, the page says why and gives you a text for the chat. Wrong answers do not count
+  towards the limit of three.
+- You name the model, so nothing can prove it. A wrong name can let a model review its own work.
+
+**Review it yourself** appears while a checked change waits for its review. It shows the change, and your
+approval replaces that review. It is recorded as yours. A change that failed its check cannot be approved.
 
 ### Several tasks at the same time
 

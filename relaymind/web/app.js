@@ -45,7 +45,11 @@ function build(part, data, make) {
 
 const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 /** A route is named provider/account/model. The account says little and is shown with the AI services only. */
-const service = route => { const [provider, , ...model] = route.split("/"); return `${model.join("/")} (${provider})`; };
+const service = route => {
+  const [provider, account, ...model] = route.split("/");
+  if (provider === "manual") return account === "you" ? "you" : `${model.join("/")} (your own chat)`;
+  return `${model.join("/")} (${provider})`;
+};
 const list = items => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 
 const named = (ids, numbers) => `task${ids.length === 1 ? "" : "s"} ${list(ids.map(id => numbers.get(id)))}`;
@@ -72,7 +76,8 @@ const REASONS = {
   answer_not_json: "the answer was cut off or not in the required format",
   rate_limited: "it reached its limit", transient_failure: "it did not answer",
 };
-REASONS.tried_again = "you gave it new tries";
+Object.assign(REASONS, { tried_again: "you gave it new tries", given_back: "you gave it back to the AI services",
+  find_not_found: "it wanted to replace text that is not in the file", timeout: "the check took too long", conflict: "it clashed with accepted work" });
 const reason = code => REASONS[code] ?? String(code).replaceAll("_", " ");
 
 const ACTIVE = ["LEASED", "RUNNING", "VALIDATING", "PREPARED"];
@@ -94,10 +99,11 @@ function taskState(task, project, numbers) {
     case "RETRY_WAIT": return ["", "Waiting", task.retry_at ? `Waiting for quota until ${when(task.retry_at)}` : "Waiting for quota"];
     case "BLOCKED": return ["warn", "Blocked", "No AI service can take it"];
     case "NEEDS_REVIEW": return ["warn", "Needs you", "Needs you"];
+    case "MANUAL": return ["warn", "With you", "Waiting for your answer"];
     case "QUEUED": {
       const open = task.needs.filter(id => project.tasks.some(other => other.id === id && other.state !== "COMMITTED"));
       if (open.length) return ["", "Waiting", `Waiting for ${named(open, numbers)}`];
-      return task.change_checked ? ["", "Checked", "Passed its check"] : ["", "Ready", "Ready to start"];
+      return task.change_checked ? ["", "Checked", task.review_waiting ? "Waiting for a review" : "Passed its check"] : ["", "Ready", "Ready to start"];
     }
     default: return ["", reason(task.state), reason(task.state)];
   }
@@ -151,8 +157,17 @@ function taskRow(task, project, numbers) {
     more.push(el("small", {}, `${author ? `Written by ${service(author)}` : "Accepted"}`
       + `${reviewer ? `, approved by ${service(reviewer)}` : ""}. Commit `, el("code", {}, task.revision.slice(0, 10))));
   }
-  if (task.state === "NEEDS_REVIEW") more.push(el("p", {}, el("button", { type: "button", className: "action plain",
-    dataset: { key: `retry-${task.id}` }, onclick: () => retry(task, project) }, "Try again")));
+  const idle = ["QUEUED", "RETRY_WAIT", "BLOCKED", "NEEDS_REVIEW"].includes(task.state), action = (name, onclick, text) =>
+    el("button", { type: "button", className: "action plain", dataset: { key: `${name}-${task.id}` }, onclick }, text);
+  const waits = task.needs.some(id => project.tasks.some(other => other.id === id && other.state !== "COMMITTED"));
+  const buttons = [
+    task.state === "NEEDS_REVIEW" && action("retry", () => retry(task, project), "Try again"),
+    task.review_waiting && idle && action("approve", () => approve(task).catch(fail), "Review it yourself"),
+    project.coding && task.kind === "work" && (task.state === "MANUAL" || idle && !task.change_checked && !waits)
+      && action("chat", () => useChat(task, project).catch(fail), task.state === "MANUAL" ? "Paste the answer" : "Use your own AI chat"),
+    task.state === "MANUAL" && action("giveback", event => act(event.currentTarget, inFolder(`tasks/${task.id}/giveback`)), "Give it back"),
+  ].filter(Boolean);
+  if (buttons.length) more.push(el("div", { className: "buttons" }, buttons));
   if (task.rejected?.length) more.push(el("details", { dataset: { key: `rejected-${task.id}` } },
     el("summary", {}, `${count(task.rejected.length, "answer")} turned down`),
     el("ul", {}, task.rejected.map(item => el("li", {}, `${service(item.provider)}: `
@@ -170,6 +185,7 @@ const EVENTS = {
   REBASED: () => "moved on top of newly accepted work", CONFLICT: () => "clashed with accepted work and is done again",
   LEASED: () => null, VALIDATING: () => null, PREPARED: () => null, ACCEPTED: () => null,
   RUNNING: p => `sent to ${p.provider === "mock" ? "the offline worker" : service(p.provider)}`,
+  MANUAL: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}` : "you took it to your own chat",
   COMMITTED: () => "done", NEEDS_REVIEW: p => `stopped and needs you: ${reason(p.reason)}`,
   RETRY_WAIT: p => `waits until ${when(p.retry_at)}`, BLOCKED: p => `blocked: ${reason(p.reason)}`,
   QUEUED: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}` : p.reason && reason(p.reason),
@@ -190,12 +206,13 @@ function projectPage(project) {
   const done = work.filter(task => task.state === "COMMITTED").length, finished = work.length > 0 && done === work.length;
   const active = isActive(project), stuck = project.tasks.filter(task => task.state === "NEEDS_REVIEW");
   const inFlight = active && project.tasks.some(task => ACTIVE.includes(task.state));
-  const held = new Set(stuck.map(task => task.id));  // These, and all that need them, cannot go on.
+  const mine = project.tasks.filter(task => task.state === "MANUAL");
+  const held = new Set([...stuck, ...mine].map(task => task.id));  // These, and all that need them, cannot go on.
   for (const task of work) if (task.needs.some(id => held.has(id))) held.add(task.id);
   const over = !active && project.tasks.every(task => held.has(task.id) || ["COMMITTED", "ACCEPTED"].includes(task.state));
   let status = "Not running";
   if (finished) status = "Finished";
-  else if (over) status = "Stopped";
+  else if (over) status = mine.length ? "Waiting for your answer" : "Stopped";
   else if (project.paused) status = inFlight ? "Pausing. The request that is on its way may still finish" : "Paused";
   else if (active) status = "Running";
   const [label, action] = project.paused ? ["Resume", "run"] : active ? ["Pause", "pause"] : ["Run", "run"];
@@ -363,7 +380,7 @@ function ask({ title, text, fields, button, send }) {
     } finally {
       submit.disabled = false;
     }
-  } }, el("h2", { id: "dialog-title" }, title), text && el("p", {}, text),
+  } }, el("h2", { id: "dialog-title" }, title), text && (typeof text === "string" ? el("p", {}, text) : text),
   fields.filter(field => !field.advanced).map(row),
   advanced.length > 0 && el("details", { className: "more-settings" }, el("summary", {}, "More settings"), el("div", {}, advanced.map(row))),
   problem, el("div", { className: "buttons" }, submit,
@@ -375,14 +392,63 @@ function ask({ title, text, fields, button, send }) {
   if (!dialog.open) dialog.showModal();
 }
 
-async function showChanges(project) {
-  const { changes, cut } = await api(inFolder(`projects/${project.id}/changes`)), dialog = $("dialog");
+/** A change as Git writes it, with its added and removed lines in color. */
+function changeText({ changes, cut }) {
   const tone = line => /^(diff|index|---|\+\+\+|@@|new file)/.test(line) ? "quiet" : line[0] === "+" ? "good" : line[0] === "-" ? "bad" : "";
-  dialog.replaceChildren(el("div", { className: "changes" }, el("h2", { id: "dialog-title" }, "Accepted changes"),
-    cut && el("p", { className: "note" }, "This is only the beginning. Read the rest with Git."),
-    el("pre", { tabIndex: 0 }, changes.split("\n").map(line => el("span", { className: tone(line) }, line + "\n"))),
+  return [cut && el("p", { className: "note" }, "This is only the beginning. Read the rest with Git."),
+    el("pre", { tabIndex: 0 }, changes.split("\n").map(line => el("span", { className: tone(line) }, line + "\n")))];
+}
+
+async function showChanges(project) {
+  const change = await api(inFolder(`projects/${project.id}/changes`)), dialog = $("dialog");
+  dialog.replaceChildren(el("div", { className: "changes" }, el("h2", { id: "dialog-title" }, "Accepted changes"), changeText(change),
     el("button", { type: "button", className: "action", onclick: () => dialog.close() }, "Close")));
   dialog.showModal();
+}
+
+async function approve(task) {
+  const change = await api(inFolder(`tasks/${task.id}/change`));
+  ask({ title: "Approve this change?", button: "Approve", fields: [],
+    text: el("div", { className: "changes" }, el("p", {}, task.objective), el("p", { className: "quiet" },
+      "It passed the check. Your approval replaces the review by a second AI model."), changeText(change)),
+    send: () => api(inFolder(`tasks/${task.id}/approve`), { revision: change.revision }) });
+}
+
+/** A button that copies text and says so. */
+function copyButton(label, text) {
+  return el("button", { type: "button", className: "action plain", onclick: async event => {
+    const button = event.currentTarget;
+    try { await navigator.clipboard.writeText(text()); button.textContent = "Copied"; }
+    catch { button.textContent = "Copying is not allowed. Select the text instead"; }
+    setTimeout(() => { button.textContent = label; }, 2500);
+  } }, label);
+}
+
+let lastModel = "";
+async function useChat(task, project) {
+  const { prompt } = await api(inFolder(`tasks/${task.id}/handover`), {});
+  update().catch(fail);
+  let problem = "";
+  const again = copyButton("Copy the problem for the AI", () =>
+    `Your change was checked and does not work yet:\n\n${problem.slice(-4000)}\n\nAnswer again with the complete JSON object, based on the original files.`);
+  again.hidden = true;
+  ask({ title: "Use your own AI chat", button: "Check the answer",
+    text: el("div", { className: "field" }, el("p", {}, "1. Copy the prompt into any AI chat. "
+      + `It contains the goal and files of this project, which you called ${project.privacy}, so use one that you trust with them.`),
+      el("textarea", { readOnly: true, textContent: prompt, ariaLabel: "Prompt" }), el("div", { className: "buttons" }, copyButton("Copy the prompt", () => prompt)),
+      el("p", {}, "2. Paste its whole answer below. You can close this and come back later."), again),
+    fields: [
+      { name: "answer", label: "Answer of the AI", type: "textarea", required: true },
+      { name: "model", label: "Which AI model answered?", value: lastModel, required: true, placeholder: "Claude Opus 5",
+        help: "The review goes to a different model than this one." },
+    ], send: async values => {
+      lastModel = values.model;
+      const result = await api(inFolder(`tasks/${task.id}/answer`), values);
+      if (result.problem === undefined) return;
+      problem = result.problem;
+      again.hidden = false;
+      throw new Error(`The answer does not work yet. ${problem.slice(-1500)}`);
+    } });
 }
 
 const link = (address, text) => el("a", { href: address, target: "_blank", rel: "noopener noreferrer" }, text);
@@ -420,7 +486,7 @@ function editService(entry, replaces) {
   const old = entry ?? {}, { privacy = {}, token_limits = {}, quotas = {} } = old, isNew = !entry;
   const cloud = v => v.provider !== "local", personal = v => cloud(v) && v.data !== "public";
   ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew
-    ? el("span", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add both suggested models.") : undefined,
+    ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add both suggested models.") : undefined,
   fields: [
     { name: "provider", label: "Service", type: "select", value: old.provider ?? "groq",
       options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["local", "A model on this computer"]] },

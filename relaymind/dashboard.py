@@ -27,7 +27,7 @@ from .runner import run_project
 
 EVENTS_SHOWN = 100
 CHANGES_SHOWN = 400_000
-MAX_BODY_BYTES = 65536
+MAX_BODY_BYTES = 1_048_576  # Pasted answers can be long.
 WEB = Path(__file__).with_name("web")
 PAGES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/style.css": ("style.css", "text/css")}
@@ -64,8 +64,11 @@ def project_view(app, pid):
         latest = app.db.execute("SELECT provider FROM attempts WHERE task=? ORDER BY id DESC LIMIT 1",
                                 (task["id"],)).fetchone()
         task["worker"] = latest["provider"] if latest else None
-        task["change_checked"] = app.db.execute(
-            "SELECT 1 FROM attempts WHERE task=? AND status='CHECKED'", (task["id"],)).fetchone() is not None
+        checked = app.db.execute(
+            """SELECT review FROM attempts LEFT JOIN reviews ON candidate=attempts.id
+               WHERE attempts.task=? AND status='CHECKED'""", (task["id"],)).fetchone()
+        task["change_checked"] = checked is not None
+        task["review_waiting"] = bool(checked and not checked["review"] and status["coding"]["review"])
         # Only code projects store their evidence as JSON.
         task["evidence"] = json.loads(task["evidence"]) if status["coding"] and task["evidence"] else None
     status["merged"] = any(task["state"] == "COMMITTED" for task in status["tasks"]) and app.merged(pid)
@@ -77,7 +80,7 @@ def project_view(app, pid):
 def project_list(app):
     rows = app.db.execute(
         """SELECT projects.id, goal, paused, count(tasks.id) AS tasks,
-                  coalesce(sum(tasks.state='COMMITTED'), 0) AS done, coalesce(sum(tasks.state='NEEDS_REVIEW'), 0) AS stuck
+                  coalesce(sum(tasks.state='COMMITTED'), 0) AS done, coalesce(sum(tasks.state IN ('NEEDS_REVIEW', 'MANUAL')), 0) AS stuck
            FROM projects LEFT JOIN tasks ON tasks.project=projects.id AND (kind='work' OR tasks.state='NEEDS_REVIEW')
            GROUP BY projects.id ORDER BY projects.id DESC""")
     return [dict(row) for row in rows]
@@ -124,7 +127,10 @@ class Runs:
     def start(self, pid):
         with controller(self.directory, lease=False) as app:
             project = app.project(pid)
-            if project["policy"] == "zero-cost" and not self.load_routes():
+            # A change that passed its check can be merged without any service.
+            checked = app.db.execute("""SELECT 1 FROM attempts JOIN tasks ON tasks.id=task
+                                        WHERE project=? AND status='CHECKED'""", (pid,)).fetchone()
+            if project["policy"] == "zero-cost" and not checked and not self.load_routes():
                 raise ValueError("No AI services are set up yet. Add one under AI services")
             with self.lock:
                 if project["paused"]:
@@ -255,11 +261,13 @@ class Dashboard(ThreadingHTTPServer):
         if not found:
             return None
         kind, pid, action = found[1], int(found[2]), found[3]
-        if (method, kind, action) == ("POST", "tasks", "retry"):
+        if method == "POST" and kind == "tasks":
+            return self._change_task(number, pid, action, body)
+        if (method, kind, action) == ("GET", "tasks", "change"):
             with self.view(number) as app:
-                project = app.retry(pid, str(body.get("hint") or ""))
-            self.runs_in(number).start(project)
-        elif (method, kind, action) == ("POST", "projects", "run"):
+                revision, changes = app.waiting_change(pid)
+            return {"revision": revision, "changes": changes[:CHANGES_SHOWN], "cut": len(changes) > CHANGES_SHOWN}
+        if (method, kind, action) == ("POST", "projects", "run"):
             self.runs_in(number).start(pid)
         elif (method, kind, action) == ("POST", "projects", "pause"):
             with self.view(number) as app:
@@ -282,6 +290,33 @@ class Dashboard(ThreadingHTTPServer):
                 return {**status, **run, "working": run["running"] or app.leased(), "now": app.router.clock()}
         else:
             return None
+        return {}
+
+
+    def _change_task(self, number, tid, action, body):
+        with self.view(number) as app:
+            if action == "retry":
+                app.retry(tid, str(body.get("hint") or ""))
+            elif action == "handover":
+                return {"prompt": app.hand_over(tid)}
+            elif action == "answer":
+                problem = app.take_answer(tid, body.get("model"), str(body.get("answer") or ""))
+                if problem is not None:
+                    return {"problem": problem}
+            elif action == "giveback":
+                app.give_back(tid)
+            elif action == "approve":
+                app.approve(tid, body.get("revision"))
+            else:
+                return None
+            project = app.project(app.db.execute("SELECT project FROM tasks WHERE id=?", (tid,)).fetchone()[0])
+        # Go on with the project, unless the person paused it. A retry is the wish to go on.
+        if action == "retry" or not project["paused"]:
+            try:
+                self.runs_in(number).start(project["id"])
+            except ValueError:
+                if action == "retry":
+                    raise
         return {}
 
 
