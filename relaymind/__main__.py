@@ -8,11 +8,12 @@ from pathlib import Path, PurePosixPath
 
 from . import sandbox
 from .cloud_config import load_cloud_routes
-from .dashboard import project_status, serve
+from .dashboard import Dashboard, open_app, project_status, serve
 from .controller import Coding, controller
 from .providers import CLASSIFICATIONS
 from .repository import Repository
 from .runner import run_project
+from .settings import Settings
 from .simulation import simulated_routes
 
 
@@ -49,24 +50,28 @@ def main():
                       help="with --check, accept changes without the approval of a second model")
     plan.add_argument("--read-only", action="append", default=[], metavar="PATH",
                       help="with --check, also show this path to the command")
-    for name in ("run", "pause", "resume", "status", "events", "dashboard"):
+    for name in ("run", "pause", "resume", "status", "events", "dashboard", "app"):
         command = commands.add_parser(name)
-        if name == "dashboard":
+        if name in ("dashboard", "app"):
             command.add_argument("--port", type=int, default=8765, help="0 picks a free port (default 8765)")
         else:
             command.add_argument("project", type=int)
         if name in ("run", "resume"):
             command.add_argument("--wait-for-quota", action="store_true",
                                  help="stay in the foreground and retry at known quota resets")
-        if name in ("run", "resume", "dashboard"):
+        if name in ("run", "resume", "dashboard", "app"):
             command.add_argument("--parallel", type=int, choices=range(1, 9), default=2, metavar="N",
                                  help="work on up to N independent tasks at a time, 1 to 8 (default 2)")
+        if name in ("run", "resume", "dashboard"):
             mode = command.add_mutually_exclusive_group()
             mode.add_argument("--simulate-providers", action="store_true",
                               help="enable two local provider simulators for zero-cost projects")
             mode.add_argument("--provider-config", metavar="PATH",
                               help="load reviewed cloud routes from a local JSON file")
     commands.add_parser("list")
+    retry = commands.add_parser("retry", help="give a task that stopped with NEEDS_REVIEW new tries")
+    retry.add_argument("task", type=int, help="the id of the task, as status shows it")
+    retry.add_argument("--hint", default="", help="tell the AI models what to do differently")
     checking = commands.add_parser("check", help="run a command on a copy of a commit, in a sandbox")
     checking.add_argument("shell_words", metavar="command",
                           help="one quoted argument, such as 'python3 -m unittest'. No shell reads it")
@@ -88,14 +93,20 @@ def main():
             run_project(args.repo, args.project, routes, resume=args.command == "resume",
                         wait_for_quota=args.wait_for_quota, parallel=args.parallel)
         if args.command == "dashboard":
-            if args.provider_config:
-                load_cloud_routes(args.provider_config)  # Report a mistake now. Later edits are read as they come.
-            serve(args.repo, lambda: load_cloud_routes(args.provider_config) if args.provider_config
-                  else simulated_routes() if args.simulate_providers else [],
-                  port=args.port, parallel=args.parallel)
+            settings = None if args.simulate_providers else Settings(services=args.provider_config)
+            load_routes = settings.routes if settings else simulated_routes
+            load_routes()  # Report a mistake now. Later changes are read as they come.
+            with controller(args.repo, lease=False):
+                pass  # The same for a wrong folder.
+            server = Dashboard([Path(args.repo).resolve()], load_routes, settings=settings, port=args.port,
+                               parallel=args.parallel)
+            serve(server, f"Open {server.address}\nKeep the address to yourself. Press Ctrl-C to stop.")
             return
-        # Only planning needs the lease. The rest works while another process runs the project.
-        with controller(args.repo, lease=args.command == "plan") as app:
+        if args.command == "app":
+            open_app(Settings(), port=args.port, parallel=args.parallel)
+            return
+        # All of this works while another process runs the project.
+        with controller(args.repo, lease=False) as app:
             if args.command == "list":
                 rows = app.db.execute("SELECT * FROM projects ORDER BY id")
                 print(json.dumps([dict(row) for row in rows], indent=2))
@@ -109,6 +120,8 @@ def main():
                     not args.no_review)
                 pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy, coding=coding,
                                supervise=args.routing == "zero-cost" and not args.step)
+            elif args.command == "retry":
+                pid = app.retry(args.task, args.hint)
             else:
                 pid = args.project
                 app.project(pid)

@@ -309,6 +309,29 @@ class CodingTests(CodingCase):
         self.assertIn("AssertionError", second.requests[0].context)
         self.assertIn("not one complete JSON", second.requests[1].context)
 
+    def test_a_stopped_task_gets_new_tries_and_a_hint(self):
+        worker = CodeWorker(WRONG, WRONG, WRONG, WRONG, WRONG, FIX)
+        with self.app(self.route("one", worker)) as app:
+            pid = self.start(app)
+            with self.assertRaisesRegex(ValueError, "Only a task that stopped"):
+                app.retry(1)
+            app.run(pid)
+            self.assertEqual(self.rows(app, "SELECT state FROM tasks"), [("NEEDS_REVIEW",)])
+            for hint, message in (("x" * 2001, "longer"), ("password=abc", "secret")):
+                with self.assertRaisesRegex(ValueError, message):
+                    app.retry(1, hint)
+            with self.assertRaisesRegex(ValueError, "Unknown task"):
+                app.retry(9)
+            self.assertEqual(app.retry(1, " Multiply by two "), pid)
+        with self.app(self.route("one", worker)) as app:
+            app.run(pid)
+            self.assertEqual(self.content(app, pid), FIXED)
+        self.assertEqual(len(worker.requests), 6)
+        self.assertNotIn("Multiply by two", worker.requests[2].context)
+        for request in worker.requests[3:]:
+            self.assertIn("The person in charge says this about the task: Multiply by two\n", request.context)
+        self.assertIn("AssertionError", worker.requests[3].context)
+
     def test_tests_cannot_be_weakened_unless_allowed(self):
         cheat = answer(("test_calc.py", "4", "2"))
         worker = CodeWorker(cheat, FIX)

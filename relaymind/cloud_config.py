@@ -16,7 +16,11 @@ LOCAL_MODEL = re.compile(r"(?!.*cloud)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[a-z0-9_
 OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
 
 
-def _config_route(entry):
+# The names under which API keys are kept. Models on this computer need none.
+KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+
+
+def _config_route(entry, key):
     provider = entry["provider"]
     account = entry["account"]
     model = entry["model"]
@@ -45,6 +49,9 @@ def _config_route(entry):
     plan_format = entry.get("plan_format", "json_object")
     if plan_format not in ("json_object", "json_schema"):
         raise ValueError("plan_format must be json_object or json_schema")
+    switched_on = entry.get("enabled", True)
+    if type(switched_on) is not bool:
+        raise ValueError("enabled must be true or false")
     if type(priority) is not int:
         raise ValueError("Invalid route priority")
     quotas = {}
@@ -60,25 +67,25 @@ def _config_route(entry):
         raise ValueError("Invalid quota")
 
     if provider == "groq" and GROQ_MODEL.fullmatch(model):
-        adapter_type, credential_name = GroqAdapter, "GROQ_API_KEY"
+        adapter_type = GroqAdapter
         options = {}
     elif provider == "openrouter" and OPENROUTER_FREE_MODEL.fullmatch(model):
         endpoint = entry["endpoint"]
         if not OPENROUTER_ENDPOINT.fullmatch(endpoint):
             raise ValueError("OpenRouter requires a single reviewed downstream provider slug")
-        adapter_type, credential_name = OpenRouterAdapter, "OPENROUTER_API_KEY"
+        adapter_type = OpenRouterAdapter
         options = {"endpoint": endpoint}
     elif provider == "local" and LOCAL_MODEL.fullmatch(model):
         port = entry["port"]
         if type(port) is not int or not 0 < port < 65536:
             raise ValueError("A local route needs the port of the model server on this computer")
-        adapter_type, credential_name = LocalAdapter, None
+        adapter_type = LocalAdapter
         options = {"port": port}
     else:
         raise ValueError("Unsupported provider or model for zero-cost routing")
 
     def credential():
-        return os.environ.get(credential_name) if credential_name else "none"
+        return key(KEY_NAMES[provider]) if provider in KEY_NAMES else "none"
 
     adapter = adapter_type(
         credential=credential, model=model,
@@ -88,19 +95,28 @@ def _config_route(entry):
     return Route(
         provider=provider, account=account, model=model, adapter=adapter, quotas=quotas,
         review=privacy, free_models=frozenset({model}), pricing_reference=pricing["reference"],
-        free_until=pricing["valid_until"], paid_fallback=False, enabled=bool(credential()),
+        free_until=pricing["valid_until"], paid_fallback=False, enabled=switched_on and bool(credential()),
         priority=priority, context_bytes=context,
     )
 
 
-def load_cloud_routes(path):
+def read_entries(path):
     entries = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
         raise ValueError("Provider configuration must be a JSON array of route reviews")
+    return entries
+
+
+def load_cloud_routes(path):
+    return routes_from(read_entries(path), os.environ.get)
+
+
+def routes_from(entries, key):
+    """Check the entries. key(name) returns an API key, or None, whenever a request needs it."""
     routes = []
     for index, entry in enumerate(entries, 1):
         try:
-            routes.append(_config_route(entry))
+            routes.append(_config_route(entry, key))
         except ValueError as error:
             raise ValueError(f"Invalid provider review at entry {index}. {error}") from None
         except (KeyError, TypeError, AttributeError, OverflowError):

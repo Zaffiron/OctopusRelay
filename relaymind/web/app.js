@@ -2,10 +2,10 @@
 // Goals, tasks and reviews were partly written by AI models. All text goes in as text, never as HTML.
 
 const POLL_MS = 2000;
-const key = location.hash.slice(1);
+let key = location.hash.slice(1);
 const $ = id => document.getElementById(id);
 const shown = {};  // What each part of the page was last built from, so that it changes only with its data.
-let page = "projects", selected = null, busy = false;
+let page = "projects", selected = null, busy = false, folder = null, state = null;
 
 function el(tag, options = {}, ...children) {
   const { dataset, ...rest } = options;
@@ -15,12 +15,14 @@ function el(tag, options = {}, ...children) {
   return node;
 }
 
-async function api(path, method = "GET") {
+/** Ask the server. A body, even an empty one, makes it a change. */
+async function api(path, body) {
   let response;
   try {
-    response = await fetch("/api/" + path, { method, headers: { Authorization: "Bearer " + key } });
+    response = await fetch("/api/" + path, { method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+      headers: { Authorization: "Bearer " + key } });
   } catch {
-    throw new Error("The dashboard is not running any more. Start it again and open the new address.");
+    throw new Error("Octopus Relay is not running any more. Start it again.");
   }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
@@ -29,7 +31,7 @@ async function api(path, method = "GET") {
 
 /** Replace the contents of a part if its data changed. Open details, focus and scrolling stay as they were. */
 function build(part, data, make) {
-  const { now, ...rest } = data, text = JSON.stringify(rest);
+  const { now, ...rest } = data, text = JSON.stringify([folder, rest]);
   if (shown[part] === text) return;
   shown[part] = text;
   const target = $(part), open = new Set([...target.querySelectorAll("details[open]")].map(d => d.dataset.key));
@@ -70,6 +72,7 @@ const REASONS = {
   answer_not_json: "the answer was cut off or not in the required format",
   rate_limited: "it reached its limit", transient_failure: "it did not answer",
 };
+REASONS.tried_again = "you gave it new tries";
 const reason = code => REASONS[code] ?? String(code).replaceAll("_", " ");
 
 const ACTIVE = ["LEASED", "RUNNING", "VALIDATING", "PREPARED"];
@@ -148,6 +151,8 @@ function taskRow(task, project, numbers) {
     more.push(el("small", {}, `${author ? `Written by ${service(author)}` : "Accepted"}`
       + `${reviewer ? `, approved by ${service(reviewer)}` : ""}. Commit `, el("code", {}, task.revision.slice(0, 10))));
   }
+  if (task.state === "NEEDS_REVIEW") more.push(el("p", {}, el("button", { type: "button", className: "action plain",
+    dataset: { key: `retry-${task.id}` }, onclick: () => retry(task, project) }, "Try again")));
   if (task.rejected?.length) more.push(el("details", { dataset: { key: `rejected-${task.id}` } },
     el("summary", {}, `${count(task.rejected.length, "answer")} turned down`),
     el("ul", {}, task.rejected.map(item => el("li", {}, `${service(item.provider)}: `
@@ -188,39 +193,45 @@ function projectPage(project) {
   const held = new Set(stuck.map(task => task.id));  // These, and all that need them, cannot go on.
   for (const task of work) if (task.needs.some(id => held.has(id))) held.add(task.id);
   const over = !active && project.tasks.every(task => held.has(task.id) || ["COMMITTED", "ACCEPTED"].includes(task.state));
-  let state = "Not running";
-  if (finished) state = "Finished";
-  else if (over) state = "Stopped";
-  else if (project.paused) state = inFlight ? "Pausing. The request that is on its way may still finish" : "Paused";
-  else if (active) state = "Running";
+  let status = "Not running";
+  if (finished) status = "Finished";
+  else if (over) status = "Stopped";
+  else if (project.paused) status = inFlight ? "Pausing. The request that is on its way may still finish" : "Paused";
+  else if (active) status = "Running";
   const [label, action] = project.paused ? ["Resume", "run"] : active ? ["Pause", "pause"] : ["Run", "run"];
   const waiting = active && !inFlight && !project.paused && project.tasks.find(task => task.state === "RETRY_WAIT");
-  if (waiting?.retry_at) state = `Waiting for quota until ${when(waiting.retry_at)}`;
+  if (waiting?.retry_at) status = `Waiting for quota until ${when(waiting.retry_at)}`;
   return [
     el("div", { className: "top" },
       el("div", {}, el("h1", { className: project.goal.length > 120 ? "long" : "" }, project.goal), el("p", { className: "quiet" },
-        `${state}. ${work.length ? `${done} of ${count(work.length, "task")} done.` : "No tasks yet."} Its data is classed as ${project.privacy}.`),
+        `${status}. ${work.length ? `${done} of ${count(work.length, "task")} done.` : "No tasks yet."} Its data is classed as ${project.privacy}.`),
         el("progress", { max: Math.max(1, work.length), value: done, ariaLabel: "Tasks done" })),
       !over && el("button", { type: "button", className: "action" + (label === "Pause" ? " plain" : ""),
-        dataset: { key: "action" }, onclick: event => act(event.currentTarget, `projects/${project.id}/${action}`) }, label)),
+        dataset: { key: "action" }, onclick: event => act(event.currentTarget, inFolder(`projects/${project.id}/${action}`)) }, label)),
     project.error && el("p", { className: "note bad", role: "alert" }, `The run stopped. ${project.error}`),
     stuck.length > 0 && el("p", { className: "note" }, stuck.some(task => task.kind === "plan")
-      ? "No usable plan came back after several tries. Create the project again with a clearer goal or your own steps."
-      : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down. The accepted work is kept, and a new project can do the rest.`),
+      ? "No usable plan came back after several tries. Try again, or create a new project with a clearer goal or your own steps."
+      : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down, then try again with a hint. The accepted work is kept.`),
     work.length > 1 && el("section", {}, el("h2", {}, "Order of the tasks"), graph(work, project, numbers)),
     el("section", {}, el("h2", {}, "Tasks"), el("ol", { className: "rows" },
       planning && planning.state !== "ACCEPTED" && taskRow(planning, project, numbers),
       work.map(task => taskRow(task, project, numbers)))),
     done > 0 && el("section", {}, el("h2", {}, "Accepted work"),
-      el("p", {}, "Your own branch is unchanged. Read the result before you merge it:"),
-      el("p", {}, el("code", {}, `git log -p HEAD..${project.ref}`)), el("p", {}, el("code", {}, `git merge ${project.ref}`))),
+      el("p", {}, project.merged ? "It is in your files." : "Your own files are unchanged. Read the result before you take it over."),
+      el("div", { className: "buttons" },
+        el("button", { type: "button", className: "action plain", dataset: { key: "read" }, onclick: () => showChanges(project).catch(fail) }, "Read the changes"),
+        !project.merged && el("button", { type: "button", className: "action plain", dataset: { key: "merge" }, onclick: () => ask({
+          title: "Put the result into your files?", fields: [], button: "Put into my files",
+          text: `${finished ? "" : "Not all tasks are done yet. "}This merges the accepted work into the current branch of the folder. Passing tests do not prove that it is right, so read it first.`,
+          send: () => api(inFolder(`projects/${project.id}/merge`), {}) }) }, "Put into my files")),
+      el("small", {}, "With Git: ", el("code", {}, `git merge ${project.ref}`))),
     el("section", {}, el("h2", {}, "What happened"), el("ol", { className: "rows log", tabIndex: 0, dataset: { key: "log" } },
       project.events.map(event => eventRow(event, numbers)))),
   ];
 }
 
 function projectButtons({ projects }) {
-  if (!projects.length) return [el("p", { className: "quiet" }, "No projects yet. Create one with the plan command.")];
+  if (!projects.length) return [];
   return projects.map(project => {
     const button = el("button", { type: "button", dataset: { key: `project-${project.id}` },
       onclick: () => { selected = project.id; update(); } }, el("b", {}, project.goal),
@@ -244,15 +255,18 @@ function quotaRow(name, quota) {
 }
 
 function providerCard(route) {
-  let tone = "good", state = "Ready";
-  if (route.refusal) [tone, state] = ["warn", `Not used, because ${reason(route.refusal)}`];
-  else if (route.disabled_reason) [tone, state] = ["bad", `Stopped, because ${reason(route.disabled_reason)}`];
-  else if (route.cooldown_until) [tone, state] = ["warn", `Taking a break until ${when(route.cooldown_until)}`];
-  else if (route.answering) [tone, state] = ["busy", "Answering a request"];
+  let tone = "good", label = "Ready";
+  if (route.refusal) [tone, label] = ["warn", `Not used, because ${reason(route.refusal)}`];
+  else if (route.disabled_reason) [tone, label] = ["bad", `Stopped, because ${reason(route.disabled_reason)}`];
+  else if (route.cooldown_until) [tone, label] = ["warn", `Taking a break until ${when(route.cooldown_until)}`];
+  else if (route.answering) [tone, label] = ["busy", "Answering a request"];
   const privacy = route.privacy;
+  const off = route.entry?.enabled === false;
+  if (off) [tone, label] = ["", "Turned off"];
+  const change = (path, body) => event => act(event.currentTarget, path, body);
   return el("section", { className: "provider" },
     el("div", {}, el("h2", {}, route.model), el("small", {}, `${route.provider}, account ${route.account}`)),
-    el("p", { className: `state ${tone}` }, state),
+    el("p", { className: `state ${tone}` }, label),
     el("dl", {},
       Object.entries(route.quotas).map(([name, quota]) => quotaRow(name, quota)),
       el("dt", {}, "May see"), el("dd", {}, route.accepts.length ? `${list(route.accepts)} data` : "nothing at the moment"),
@@ -262,18 +276,31 @@ function providerCard(route) {
           : privacy.retention_days === 0 ? "stores nothing" : `stores it for ${count(privacy.retention_days, "day")}`].join(", ")),
         el("dt", {}, "Reviewed"), el("dd", {}, privacy.reference)],
       route.review_ends && [el("dt", {}, "Review ends"), el("dd", {}, when(route.review_ends))],
-      el("dt", {}, "Priority"), el("dd", {}, String(route.priority))));
+      el("dt", {}, "Priority"), el("dd", {}, String(route.priority))),
+    el("div", { className: "buttons" },
+      route.disabled_reason && el("button", { type: "button", className: "action plain", dataset: { key: `unpark-${route.key}` },
+        onclick: change(inFolder("providers/unpark"), { service: route.key }) }, "Use it again"),
+      route.entry && [
+        el("button", { type: "button", className: "link", dataset: { key: `edit-${route.key}` },
+          onclick: () => editService(route.entry, route.key) }, "Change"),
+        el("button", { type: "button", className: "link", dataset: { key: `switch-${route.key}` },
+          onclick: change("services", { entry: { ...route.entry, enabled: off }, replaces: route.key }) }, off ? "Turn on" : "Turn off"),
+        el("button", { type: "button", className: "link", dataset: { key: `remove-${route.key}` }, onclick: () => ask({
+          title: `Remove ${route.model}?`, text: "Your projects keep what it already did. Its API key stays saved on this computer.",
+          fields: [], button: "Remove", send: () => api("services/remove", { service: route.key }) }) }, "Remove")]));
 }
 
-const providerPage = ({ providers }) => providers.length ? [
+const addButton = () => state.editable && el("p", { className: "wide" }, el("button", { type: "button", className: "action",
+  dataset: { key: "add-service" }, onclick: () => editService() }, "Add an AI service"));
+const providerPage = ({ providers }) => providers.length ? [addButton(),
   el("p", { className: "wide quiet" }, "Quotas are the limits in your configuration, minus what this repository used. "
     + "Use elsewhere is not counted."), ...providers.map(providerCard),
-] : [el("p", { className: "wide" }, "No AI services are configured. Start the dashboard with --provider-config and your file.")];
+] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), addButton()];
 
-async function act(button, path) {
+async function act(button, path, body = {}) {
   button.disabled = true;
   try {
-    await api(path, "POST");
+    await api(path, body);
     fail();
     await update();
   } catch (error) {
@@ -288,6 +315,203 @@ function fail(error) {
   $("problem").hidden = !error;
 }
 
+/** Show a form in a dialog. send(values) does the work: if it fails, the form stays open with the reason. */
+function ask({ title, text, fields, button, send }) {
+  const dialog = $("dialog"), controls = new Map(), problem = el("p", { className: "note bad", role: "alert", hidden: true });
+  const values = () => Object.fromEntries([...controls].map(([name, { input }]) =>
+    [name, input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]));
+  const refresh = () => {
+    const now = values();
+    for (const { field, row, input } of controls.values()) {
+      row.hidden = field.show ? !field.show(now) : false;
+      input.disabled = row.hidden;  // What is hidden is not asked for either.
+    }
+  };
+  const row = field => {
+    const { name, label, type = "text", value, help, options, ...rest } = field;
+    const attributes = Object.fromEntries(["required", "placeholder", "min", "max", "autocomplete"].filter(a => a in rest).map(a => [a, rest[a]]));
+    const input = type === "select"
+      ? el("select", { name }, options.map(([id, text]) => el("option", { value: id, selected: id === value }, text)))
+      : el(type === "textarea" ? "textarea" : "input", { name, ...(type === "textarea" ? {} : { type }), ...attributes,
+        ...(type === "checkbox" ? { checked: value === true } : { value: value ?? "" }) });
+    if (field.suggestions) input.setAttribute("list", `list-${name}`);
+    // The label around it would add the options and the help to its name.
+    input.setAttribute("aria-label", label);
+    if (help) input.setAttribute("aria-describedby", `help-${name}`);
+    const parts = [el("span", {}, label), input, help && el("small", { id: `help-${name}` }, help),
+      field.suggestions && el("datalist", { id: `list-${name}` }, field.suggestions.map(value => el("option", { value })))];
+    if (type === "checkbox") parts.splice(0, 2, input, parts[0]);
+    const node = el("label", { className: type === "checkbox" ? "field check" : "field" }, parts);
+    controls.set(name, { field, row: node, input });
+    return node;
+  };
+  const advanced = fields.filter(field => field.advanced);
+  const submit = el("button", { className: "action" }, button);
+  const form = el("form", { oninput: refresh, onsubmit: async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    problem.hidden = true;
+    try {
+      await send(values());
+      dialog.close();
+      fail();
+      await update();
+    } catch (error) {
+      problem.textContent = error.message;
+      problem.hidden = false;
+      problem.scrollIntoView({ block: "nearest" });
+    } finally {
+      submit.disabled = false;
+    }
+  } }, el("h2", { id: "dialog-title" }, title), text && el("p", {}, text),
+  fields.filter(field => !field.advanced).map(row),
+  advanced.length > 0 && el("details", { className: "more-settings" }, el("summary", {}, "More settings"), el("div", {}, advanced.map(row))),
+  problem, el("div", { className: "buttons" }, submit,
+    el("button", { type: "button", className: "link", onclick: () => dialog.close() }, "Cancel")));
+  // A mistake inside closed settings would otherwise stop the form without a word.
+  form.addEventListener("invalid", event => { const box = event.target.closest("details"); if (box) box.open = true; }, true);
+  dialog.replaceChildren(form);
+  refresh();
+  if (!dialog.open) dialog.showModal();
+}
+
+async function showChanges(project) {
+  const { changes, cut } = await api(inFolder(`projects/${project.id}/changes`)), dialog = $("dialog");
+  const tone = line => /^(diff|index|---|\+\+\+|@@|new file)/.test(line) ? "quiet" : line[0] === "+" ? "good" : line[0] === "-" ? "bad" : "";
+  dialog.replaceChildren(el("div", { className: "changes" }, el("h2", { id: "dialog-title" }, "Accepted changes"),
+    cut && el("p", { className: "note" }, "This is only the beginning. Read the rest with Git."),
+    el("pre", { tabIndex: 0 }, changes.split("\n").map(line => el("span", { className: tone(line) }, line + "\n"))),
+    el("button", { type: "button", className: "action", onclick: () => dialog.close() }, "Close")));
+  dialog.showModal();
+}
+
+const link = (address, text) => el("a", { href: address, target: "_blank", rel: "noopener noreferrer" }, text);
+
+function retry(task, project) {
+  ask({ title: "Try this task again", text: task.kind === "plan" ? "Split the goal into tasks" : task.objective, button: "Try again",
+    fields: project.coding ? [{ name: "hint", label: "Hint for the AI", type: "textarea",
+      help: "Say what went wrong or how to do it. It goes to the AI services, so leave out anything secret." }] : [],
+    send: values => api(inFolder(`tasks/${task.id}/retry`), values) });
+}
+
+function newProject() {
+  ask({ title: "New project", button: "Create", fields: [
+    { name: "goal", label: "What should be done?", type: "textarea", required: true,
+      placeholder: "Add discount codes to the shop, with tests" },
+    { name: "privacy", label: "How private are this goal and the files in the folder?", type: "select", value: "private",
+      options: [["public", "Public: anyone may see them"], ["private", "Private: only for me"], ["confidential", "Confidential: would do harm if seen"]],
+      help: "The AI services get the goal and matching files. Only services approved for this level are used." },
+    { name: "check", label: "Which command tests the code?", value: "python3 -m unittest", required: true,
+      help: "A change is accepted only if this command passes. It runs cut off from your files and the internet." },
+    { name: "review", label: "A second AI model must approve each change", type: "checkbox", value: true, advanced: true },
+    { name: "steps", label: "Your own tasks, one per line", type: "textarea", advanced: true,
+      help: "Leave this empty to let an AI split the goal into tasks." },
+    { name: "allowed", label: "Only these files or folders may change, one per line", type: "textarea", advanced: true,
+      help: "Leave this empty to allow all." },
+    { name: "edit_tests", label: "Existing tests may be changed too", type: "checkbox", value: false, advanced: true,
+      help: "An AI could then make a wrong change pass by weakening a test." },
+  ], send: async values => { selected = (await api(inFolder("projects"), values)).project; } });
+}
+
+const DAY = 86400, REVIEW_DAYS = 90;
+const today = () => new Date().toISOString().slice(0, 10);
+
+function editService(entry, replaces) {
+  const old = entry ?? {}, { privacy = {}, token_limits = {}, quotas = {} } = old, isNew = !entry;
+  const cloud = v => v.provider !== "local", personal = v => cloud(v) && v.data !== "public";
+  ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew
+    ? el("span", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add both suggested models.") : undefined,
+  fields: [
+    { name: "provider", label: "Service", type: "select", value: old.provider ?? "groq",
+      options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["local", "A model on this computer"]] },
+    { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+      help: "The exact name that the service uses. On OpenRouter it has to end in :free." },
+    { name: "endpoint", label: "OpenRouter provider", value: old.endpoint, required: true, show: v => v.provider === "openrouter",
+      help: "The provider behind the model whose terms you checked, such as name/fp8." },
+    { name: "port", label: "Port of the model server", type: "number", min: 1, max: 65535, value: old.port ?? 8080, required: true,
+      show: v => v.provider === "local" },
+    { name: "key", label: "API key", type: "password", autocomplete: "off", show: cloud,
+      help: "Saved only on this computer, in a file that only you can open. Leave this empty to use the saved key." },
+    { name: "free", label: "I checked today that this account is on the free plan and cannot be charged", type: "checkbox",
+      required: isNew, show: cloud, help: isNew ? "" : `Tick this and the next box to extend the review by ${REVIEW_DAYS} days.` },
+    { name: "terms", label: "I read the service's terms today: it does not sell my data and allows use by programs", type: "checkbox",
+      required: isNew, show: cloud },
+    { name: "stays", label: "This model runs on this computer, and its server does not pass requests on", type: "checkbox",
+      required: isNew, show: v => !cloud(v) },
+    { name: "data", label: "What may it see?", type: "select", value: privacy.approved_classification ?? "public", show: cloud,
+      options: [["public", "Only public projects"], ["private", "Public and private projects"], ["confidential", "Everything, also confidential projects"]] },
+    { name: "no_training", label: "Its terms say that it does not train on my data", type: "checkbox", value: privacy.no_training, required: true, show: personal },
+    { name: "retention_days", label: "For how many days does it keep my data?", type: "number", min: 0, value: privacy.retention_days, required: true, show: personal },
+    { name: "region", label: "In which country or region?", value: privacy.region, required: true, show: personal },
+    { name: "subprocessors", label: "Which other companies handle it?", value: privacy.subprocessors, required: true, show: personal },
+    { name: "deletion", label: "How is it deleted?", value: privacy.deletion, required: true, show: personal },
+    { name: "priority", label: "Priority", type: "number", value: old.priority ?? 10, required: true, advanced: true,
+      help: "Higher numbers are used first. Give the stronger model a lower one, so that it usually reviews." },
+    { name: "account", label: "Name of the account", value: old.account ?? "main", required: true, advanced: true,
+      help: "Any short name without spaces. Use the same one for every model of a service." },
+    { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit ?? 20, required: true, advanced: true },
+    { name: "tokens", label: "Tokens per day", type: "number", min: 1, value: quotas.tokens?.limit ?? 150000, required: true, advanced: true,
+      help: "Stay below the limits that your account shows." },
+    { name: "context", label: "Most text per request, in bytes", type: "number", min: 1000, value: old.context_bytes ?? 12000, required: true, advanced: true },
+    { name: "prompt", label: "Most tokens for that text", type: "number", min: 1, value: token_limits.prompt ?? 3500, required: true, advanced: true },
+    { name: "completion", label: "Most tokens per answer", type: "number", min: 1, value: token_limits.completion ?? 6000, required: true, advanced: true },
+  ], send: v => {
+    const renewed = v.provider === "local" ? v.stays : v.free && v.terms, until = Math.floor(Date.now() / 1000) + REVIEW_DAYS * DAY;
+    if (!isNew && !renewed && v.provider !== old.provider) throw new Error("Confirm the terms of the new service");
+    const review = (part, text) => renewed ? { reference: text, valid_until: until }
+      : { reference: old[part].reference, valid_until: old[part].valid_until };
+    const window = (name, seconds) => quotas[name]?.window_seconds ?? seconds;
+    return api("services", { replaces, key: v.key || undefined, entry: {
+      provider: v.provider, account: v.account, model: v.model.trim(), priority: v.priority,
+      ...(v.provider === "openrouter" ? { endpoint: v.endpoint.trim() } : {}), ...(v.provider === "local" ? { port: v.port } : {}),
+      enabled: old.enabled ?? true, plan_format: old.plan_format ?? "json_schema",
+      context_bytes: v.context, token_limits: { prompt: v.prompt, completion: v.completion },
+      quotas: { requests: { limit: v.requests, window_seconds: window("requests", 60) }, tokens: { limit: v.tokens, window_seconds: window("tokens", DAY) } },
+      pricing: { ...review("pricing", cloud(v) ? `Free plan confirmed by the owner on ${today()}` : "Runs on this computer"), provider_enforced_free_only: true },
+      privacy: { no_sale: true, automation_allowed: true,
+        ...review("privacy", cloud(v) ? `Terms read by the owner on ${today()}` : "Runs on this computer"),
+        ...(!cloud(v) ? { approved_classification: "confidential", no_training: true, retention_days: 0,
+          subprocessors: "none", region: "this computer", deletion: "nothing is stored elsewhere" }
+        : v.data === "public" ? { approved_classification: "public" }
+        : { approved_classification: v.data, no_training: v.no_training, retention_days: v.retention_days,
+          subprocessors: v.subprocessors, region: v.region, deletion: v.deletion }) },
+    } });
+  } });
+}
+
+/** Let the person walk through the folders of this computer. */
+async function chooseFolder(path = "") {
+  const dialog = $("dialog"), problem = el("p", { className: "note bad", role: "alert", hidden: true });
+  const attempt = work => async () => {
+    try { await work(); } catch (error) { problem.textContent = error.message; problem.hidden = false; }
+  };
+  const use = (path, create = false) => attempt(async () => {
+    folder = (await api("folders", { path, create })).folder;
+    selected = null;
+    dialog.close();
+    await loadState();
+    open("projects");
+  });
+  const go = path => attempt(() => chooseFolder(path));
+  const here = await api("browse?path=" + encodeURIComponent(path)), name = el("input", { placeholder: "my-project", required: true });
+  dialog.replaceChildren(el("form", { onsubmit: event => { event.preventDefault(); use(`${here.path}/${name.value.trim()}`, true)(); } },
+    el("h2", { id: "dialog-title" }, "Choose a project folder"),
+    el("div", { className: "buttons" }, here.places.map(place => el("button", { type: "button", className: "link", onclick: go(place.path) }, place.name))),
+    el("p", {}, el("code", {}, here.path)),
+    here.project && el("button", { type: "button", className: "action", onclick: use(here.path) }, "Use this folder"),
+    here.slow && el("p", { className: "note" }, "Windows files are slow to reach from here, and storing progress in them may fail. A copy under Home is safer."),
+    el("ul", { className: "picker" },
+      here.parent && el("li", {}, el("button", { type: "button", onclick: go(here.parent) }, "Up one level")),
+      here.folders.map(item => el("li", {}, el("button", { type: "button", onclick: item.project ? use(item.path) : go(item.path) },
+        el("span", {}, item.name), item.project && el("span", { className: "good" }, "Project"))))),
+    el("label", { className: "field" }, el("span", {}, "Or start with a new, empty folder here"), name),
+    problem, el("div", { className: "buttons" }, el("button", { className: "action plain" }, "Create the folder"),
+      el("button", { type: "button", className: "link", onclick: () => dialog.close() }, "Cancel"))));
+  if (!dialog.open) dialog.showModal();
+}
+
+const inFolder = path => `folders/${folder}/${path}`;
+
 /** Fetch and show the current page. Clicks during a request ask for one more round. */
 let round = null;
 function update() {
@@ -295,24 +519,55 @@ function update() {
   return round ??= (async () => {
     while (busy) {
       busy = false;
+      if (folder === null) continue;
+      const at = folder;
       if (page === "projects") {
-        const all = await api("projects");
+        const all = await api(inFolder("projects"));
         if (!all.projects.some(project => project.id === selected)) selected = all.projects[0]?.id ?? null;
-        const id = selected, project = id === null ? null : await api(`projects/${id}`);
-        $("repository").textContent = all.repository;
+        const id = selected, project = id === null ? null : await api(inFolder(`projects/${id}`));
+        if (at !== folder) continue;
         build("project-list", { ...all, selected }, projectButtons);
         if (project && id === selected) build("project", project, projectPage);
+        if (!project) build("project", {}, emptyPage);
       } else {
-        build("providers", await api("providers"), providerPage);
+        const services = await api(inFolder("providers"));
+        if (at === folder) build("providers", services, providerPage);
       }
     }
   })().finally(() => { round = null; });
 }
 
+const emptyPage = () => [el("h1", {}, "No projects in this folder yet"),
+  el("p", {}, state.editable ? "First add your AI services, then say what should be done." : "Create one with the plan command."),
+  state.editable && el("div", { className: "buttons" },
+    el("button", { type: "button", className: "action plain", onclick: () => open("providers") }, "AI services"),
+    el("button", { type: "button", className: "action", onclick: newProject }, "New project"))];
+
+async function loadState() {
+  state = await api("state");
+  if (folder === null && state.folders.length) {
+    const last = state.folders.findIndex(item => item.path === localStorage.getItem("folder"));
+    folder = last < 0 ? state.folders.length - 1 : last;
+  }
+  if (folder !== null) localStorage.setItem("folder", state.folders[folder].path);
+  $("folder").replaceChildren(...state.folders.map((item, index) =>
+    el("option", { value: index, selected: index === folder, title: item.path }, item.name)));
+  $("folder-choice").hidden = !state.folders.length;
+  $("add-folder").hidden = !state.editable || !state.folders.length;
+  $("new-project").hidden = !state.editable;
+  $("welcome").hidden = folder !== null;
+  if (!state.sandbox) {
+    $("sandbox").textContent = state.system === "linux"
+      ? "AI models cannot change code here until you install bubblewrap. On Ubuntu or Debian, run: sudo apt install bubblewrap"
+      : "AI models cannot change code on this system yet, because the protection around their code needs Linux. On Windows, WSL provides that.";
+    $("sandbox").hidden = false;
+  }
+}
+
 function open(name) {
   page = name;
   for (const other of ["projects", "providers"]) {
-    $(other).hidden = other !== name;
+    $(other).hidden = other !== name || folder === null;
     $(`show-${other}`).toggleAttribute("aria-current", other === name);
     if (other === name) $(`show-${other}`).setAttribute("aria-current", "page");
   }
@@ -335,6 +590,19 @@ async function poll() {
   setTimeout(poll, POLL_MS);
 }
 
-$("show-projects").onclick = () => open("projects");
-$("show-providers").onclick = () => open("providers");
-poll();
+async function start() {
+  if (key.startsWith("once=")) {
+    key = (await api("enter", { code: key.slice(5) })).key;
+    history.replaceState(null, "", "#" + key);
+  }
+  $("show-projects").onclick = () => open("projects");
+  $("show-providers").onclick = () => open("providers");
+  $("new-project").onclick = newProject;
+  $("add-folder").onclick = $("first-folder").onclick = () => chooseFolder().catch(fail);
+  $("folder").onchange = event => { folder = Number(event.target.value); selected = null; loadState().then(() => open(page)).catch(fail); };
+  await loadState();
+  open("projects");
+  poll();
+}
+
+start().catch(fail);

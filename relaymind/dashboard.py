@@ -1,25 +1,33 @@
-"""A local page that shows projects and AI services, and can pause and run projects.
+"""A local page to create, run and follow projects and to manage AI services.
 
 It listens on this computer only. Every request for data needs the key from the address that serve()
-prints, so neither other websites nor other users of the computer can read or start anything.
+gives out, so neither other websites nor other users of the computer can read or start anything.
 """
 
 import hmac
 import json
 import re
 import secrets
+import shlex
+import shutil
 import subprocess
 import sys
 import threading
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from platform import release
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import ProxyHandler, Request as HttpRequest, build_opener
 
-from .controller import controller
+from .controller import Coding, controller
+from .folders import browse, open_folder
 from .providers import CLASSIFICATIONS, Request, policy_rejection
 from .runner import run_project
 
 EVENTS_SHOWN = 100
+CHANGES_SHOWN = 400_000
+MAX_BODY_BYTES = 65536
 WEB = Path(__file__).with_name("web")
 PAGES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/style.css": ("style.css", "text/css")}
@@ -60,6 +68,7 @@ def project_view(app, pid):
             "SELECT 1 FROM attempts WHERE task=? AND status='CHECKED'", (task["id"],)).fetchone() is not None
         # Only code projects store their evidence as JSON.
         task["evidence"] = json.loads(task["evidence"]) if status["coding"] and task["evidence"] else None
+    status["merged"] = any(task["state"] == "COMMITTED" for task in status["tasks"]) and app.merged(pid)
     events = app.db.execute("SELECT * FROM events WHERE project=? ORDER BY seq DESC LIMIT ?", (pid, EVENTS_SHOWN))
     status["events"] = [{**row, "payload": json.loads(row["payload"])} for row in events]
     return status
@@ -116,7 +125,7 @@ class Runs:
         with controller(self.directory, lease=False) as app:
             project = app.project(pid)
             if project["policy"] == "zero-cost" and not self.load_routes():
-                raise ValueError("No AI services are configured. Start the dashboard with --provider-config")
+                raise ValueError("No AI services are set up yet. Add one under AI services")
             with self.lock:
                 if project["paused"]:
                     app.pause(pid, False)
@@ -152,50 +161,140 @@ class Runs:
 class Dashboard(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, directory, load_routes, *, port=0, parallel=2):
+    def __init__(self, folders, load_routes, *, settings=None, port=0, parallel=2):
+        """Without settings, the folders and AI services are fixed."""
         super().__init__(("127.0.0.1", port), Handler)
-        self.directory, self.load_routes = directory, load_routes
-        self.runs = Runs(directory, load_routes, parallel)
+        self.folders, self.load_routes, self.settings, self.parallel = list(folders), load_routes, settings, parallel
+        self.changing = threading.Lock()
+        self.runs = {}
         self.key = secrets.token_urlsafe(24)
+        self.codes = set()
 
     @property
     def address(self):
         # Browsers never send the part after the "#" to a server, so the key does not end up in logs.
         return f"http://127.0.0.1:{self.server_port}/#{self.key}"
 
-    def view(self, routes=()):
-        return controller(self.directory, routes=routes, lease=False)
+    def new_code(self):
+        """A code that the page swaps for the key, once.
 
-    def answer(self, method, path):
+        A browser is started with the address as an argument, which other users of the computer can read.
+        """
+        code = secrets.token_urlsafe(24)
+        self.codes.add(code)
+        return code
+
+    def enter(self, code):
+        with self.changing:
+            if not isinstance(code, str) or code not in self.codes:
+                raise ValueError("This address was already used. Open Octopus Relay again")
+            self.codes.remove(code)
+        return {"key": self.key}
+
+    def folder(self, number):
+        if number >= len(self.folders):
+            raise ValueError("Unknown folder")
+        return self.folders[number]
+
+    def view(self, number, routes=()):
+        return controller(self.folder(number), routes=routes, lease=False)
+
+    def runs_in(self, number):
+        with self.changing:
+            if number not in self.runs:
+                self.runs[number] = Runs(self.folder(number), self.load_routes, self.parallel)
+            return self.runs[number]
+
+    def answer(self, method, path, query, body):
         """Return the data for a request, or None if there is no such address."""
-        project = re.fullmatch(r"/api/projects/([0-9]{1,15})(?:/(run|pause))?", path)
-        pid, action = (int(project[1]), project[2]) if project else (None, None)
-        if method == "POST":
-            if action == "run":
-                self.runs.start(pid)
-            elif action == "pause":
-                with self.view() as app:
-                    if not app.project(pid)["paused"]:
-                        app.pause(pid, True)
-            else:
-                return None
+        inside = re.fullmatch(r"/api/folders/([0-9]{1,6})/(.+)", path)
+        if inside:
+            return self._in_folder(method, int(inside[1]), inside[2], body)
+        if (method, path) == ("GET", "/api/state"):
+            return {"folders": [{"name": folder.name, "path": str(folder)} for folder in self.folders],
+                    "editable": self.settings is not None, "sandbox": shutil.which("bwrap") is not None,
+                    "system": sys.platform}
+        if (method, path) == ("POST", "/api/code"):
+            return {"code": self.new_code()}
+        if not self.settings:
+            return None
+        if (method, path) == ("GET", "/api/browse"):
+            return browse(query.get("path", [""])[0])
+        with self.changing:
+            if (method, path) == ("POST", "/api/folders"):
+                folder = open_folder(body.get("path"), create=body.get("create") is True)
+                if folder not in self.folders:
+                    self.settings.remember_folders([*self.folders, folder])
+                    self.folders.append(folder)
+                return {"folder": self.folders.index(folder)}
+            if (method, path) == ("POST", "/api/services"):
+                self.settings.save_service(body.get("entry"), key=body.get("key"), replaces=body.get("replaces"))
+                return {}
+            if (method, path) == ("POST", "/api/services/remove"):
+                self.settings.remove_service(body.get("service"))
+                return {}
+        return None
+
+    def _in_folder(self, method, number, path, body):
+        if path == "projects":
+            with self.view(number) as app:
+                if method == "POST":
+                    return {"project": create_project(app, body)}
+                runs = self.runs_in(number)
+                return {"projects": [{**row, **runs.state(row["id"])} for row in project_list(app)]}
+        if path == "providers" and method == "GET":
+            entries = {self.settings.entry_key(entry): entry for entry in self.settings.entries()} if self.settings else {}
+            with self.view(number, self.load_routes()) as app:
+                return {"now": app.router.clock(), "providers": [
+                    {**route, "entry": entries.get(route["key"])} for route in provider_list(app)]}
+        if path == "providers/unpark" and method == "POST":
+            with self.view(number) as app:
+                app.router.unpark(body.get("service"))
             return {}
-        if path == "/api/projects":
-            with self.view() as app:
-                return {"repository": Path(self.directory).resolve().name,
-                        "projects": [{**row, **self.runs.state(row["id"])} for row in project_list(app)]}
-        if path == "/api/providers":
-            with self.view(self.load_routes()) as app:
-                return {"now": app.router.clock(), "providers": provider_list(app)}
-        if project and not action:
-            with self.view() as app:
+        found = re.fullmatch(r"(projects|tasks)/([0-9]{1,15})(?:/([a-z]+))?", path)
+        if not found:
+            return None
+        kind, pid, action = found[1], int(found[2]), found[3]
+        if (method, kind, action) == ("POST", "tasks", "retry"):
+            with self.view(number) as app:
+                project = app.retry(pid, str(body.get("hint") or ""))
+            self.runs_in(number).start(project)
+        elif (method, kind, action) == ("POST", "projects", "run"):
+            self.runs_in(number).start(pid)
+        elif (method, kind, action) == ("POST", "projects", "pause"):
+            with self.view(number) as app:
+                if not app.project(pid)["paused"]:
+                    app.pause(pid, True)
+        elif (method, kind, action) == ("POST", "projects", "merge"):
+            with self.view(number) as app:
+                app.merge(pid)
+        elif (method, kind, action) == ("GET", "projects", "changes"):
+            with self.view(number) as app:
+                changes = app.changes(pid)
+            return {"changes": changes[:CHANGES_SHOWN], "cut": len(changes) > CHANGES_SHOWN}
+        elif (method, kind, action) == ("GET", "projects", None):
+            with self.view(number) as app:
                 # Read everything from one moment, although tasks may be running.
                 app.db.execute("BEGIN")
                 status = project_view(app, pid)
                 app.db.execute("COMMIT")
-                run = self.runs.state(pid)
+                run = self.runs_in(number).state(pid)
                 return {**status, **run, "working": run["running"] or app.leased(), "now": app.router.clock()}
-        return None
+        else:
+            return None
+        return {}
+
+
+def create_project(app, form):
+    """Plan a project that changes code, from the answers in the form of the page."""
+    def lines(name):
+        return [line.strip() for line in str(form.get(name) or "").splitlines() if line.strip()]
+
+    steps = lines("steps")
+    coding = Coding(shlex.split(str(form.get("check") or "")), [], lines("allowed"),
+                    form.get("edit_tests") is True, form.get("review") is not False)
+    return app.plan(str(form.get("goal") or "").strip(), steps, policy="zero-cost", privacy=form.get("privacy"),
+                    supervise=not steps, coding=coding)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -208,20 +307,35 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._handle("POST")
 
+    def _body(self):
+        length = self.headers.get("Content-Length", "0")
+        if not length.isascii() or not length.isdecimal() or int(length) > MAX_BODY_BYTES:
+            raise ValueError("The request is too large")
+        body = json.loads(self.rfile.read(int(length)) or b"{}")
+        if not isinstance(body, dict):
+            raise ValueError("Expected an object")
+        return body
+
     def _handle(self, method):
         port = self.server.server_port
         # A website can point its own name at this computer. Its requests still carry that name.
         if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             return self._send(403, {"error": "This page only answers to its own address"})
-        path = urlsplit(self.path).path
-        if method == "GET" and path in PAGES:
-            name, kind = PAGES[path]
+        url = urlsplit(self.path)
+        if method == "GET" and url.path in PAGES:
+            name, kind = PAGES[url.path]
             return self._reply(200, kind, (WEB / name).read_bytes())
         given = self.headers.get("Authorization", "").encode()
-        if not hmac.compare_digest(given, b"Bearer " + self.server.key.encode()):
-            return self._send(401, {"error": "Open the full address that the dashboard printed when it started"})
+        allowed = hmac.compare_digest(given, b"Bearer " + self.server.key.encode())
+        entering = (method, url.path) == ("POST", "/api/enter")
+        if not allowed and not entering:
+            return self._send(401, {"error": "This address is from an earlier start. Open Octopus Relay again"})
         try:
-            found = self.server.answer(method, path)
+            body = self._body() if method == "POST" else {}
+            if entering:
+                found = self.server.enter(body.get("code"))
+            else:
+                found = self.server.answer(method, url.path, parse_qs(url.query), body)
         except subprocess.CalledProcessError as error:
             return self._send(500, {"error": error.stderr.decode(errors="replace").strip() or "A Git command failed"})
         except ValueError as error:
@@ -249,12 +363,54 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def serve(directory, load_routes, *, port, parallel):
-    with controller(directory, lease=False):
-        pass  # Report a wrong folder before the page opens.
-    with Dashboard(directory, load_routes, port=port, parallel=parallel) as server:
-        print(f"Open {server.address}\nKeep the address to yourself. Press Ctrl-C to stop.", flush=True)
+def serve(server, message):
+    with server:
+        print(message, flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             print("Stopped. Unfinished tasks continue with the next run.", file=sys.stderr)
+
+
+def show_page(port, code):
+    """Open the page in the person's browser. Return whether that seems to have worked."""
+    if "microsoft" in release().lower():  # Linux inside Windows: the browser is on the Windows side.
+        address = f"http://localhost:{port}/#once={code}"
+        try:
+            return subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"Start-Process '{address}'"],
+                                  capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return webbrowser.open(f"http://127.0.0.1:{port}/#once={code}")
+
+
+def code_from_running(settings):
+    """Ask a dashboard that is already open for a new code. Return (port, code), or None if there is none."""
+    running = settings.running()
+    if not running:
+        return None
+    request = HttpRequest(f"http://127.0.0.1:{running['port']}/api/code", data=b"{}",
+                          headers={"Authorization": f"Bearer {running['key']}"})
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
+            return running["port"], json.loads(response.read(MAX_BODY_BYTES))["code"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def open_app(settings, *, port, parallel, show=show_page):
+    """What a double-click does: start the dashboard and open it, or show the one that is already running."""
+    if already := code_from_running(settings):
+        print("Octopus Relay is already open. Showing it again.")
+        show(*already)
+        return
+    folders = [folder for folder in settings.folders() if folder.is_dir()]
+    options = {"settings": settings, "parallel": parallel}
+    try:
+        server = Dashboard(folders, settings.routes, port=port, **options)
+    except OSError:  # Another program uses this port.
+        server = Dashboard(folders, settings.routes, port=0, **options)
+    settings.started(server.server_port, server.key)
+    threading.Thread(target=show, args=(server.server_port, server.new_code()), daemon=True).start()
+    serve(server, "Octopus Relay is open in your browser. Keep this window open while you use it.\n"
+                  f"If no page appeared, open {server.address}\nClose this window to stop.")

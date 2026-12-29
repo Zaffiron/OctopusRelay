@@ -1,9 +1,11 @@
 import fcntl
 import http.client
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -12,8 +14,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from relaymind.controller import controller
-from relaymind.dashboard import Dashboard, provider_list
+from relaymind.dashboard import Dashboard, code_from_running, open_app, provider_list
+from relaymind.folders import browse, open_folder
 from relaymind.providers import PolicyEvidence, ProviderError, Quota
+from relaymind.settings import Settings
 from relaymind.simulation import simulated_routes
 from relaymind.store import MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, SCHEMA
 from tests import test_core, test_routing
@@ -38,17 +42,17 @@ class DashboardCase(unittest.TestCase):
             return app.plan("demo", list(steps), policy=policy)
 
     def start(self, load=None):
-        server = Dashboard(self.repo, load or (lambda: self.routes))
+        server = Dashboard([Path(self.repo)], load or (lambda: self.routes))
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.server = server
         return server
 
-    def ask(self, method, path, *, status=200, **headers):
+    def ask(self, method, path, body=None, *, status=200, **headers):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
         self.addCleanup(connection.close)
-        connection.request(method, path, headers={"Authorization": f"Bearer {self.server.key}", **headers})
+        connection.request(method, path, body=json.dumps(body) if body is not None else None, headers={"Authorization": f"Bearer {self.server.key}", **headers})
         response = connection.getresponse()
         self.headers, body = response.headers, response.read()
         self.assertEqual(response.status, status, body)
@@ -62,7 +66,7 @@ class DashboardCase(unittest.TestCase):
         return found
 
     def project(self, pid=1):
-        return self.ask("GET", f"/api/projects/{pid}")
+        return self.ask("GET", f"/api/folders/0/projects/{pid}")
 
     def states(self):
         return [task["state"] for task in self.project()["tasks"]]
@@ -81,8 +85,10 @@ class AccessTests(DashboardCase):
         for headers, status in (({"Authorization": ""}, 401), ({"Authorization": "Bearer wrong"}, 401),
                                 ({"Authorization": "Bearer \u00e9"}, 401),
                                 ({"Host": f"attacker.example:{server.server_port}"}, 403), ({"Host": "127.0.0.1"}, 403)):
-            for method, path in (("GET", "/api/projects"), ("GET", "/api/projects/1"), ("GET", "/api/providers"),
-                                 ("POST", "/api/projects/1/pause"), ("POST", "/api/projects/1/run")):
+            for method, path in (("GET", "/api/folders/0/projects"), ("GET", "/api/folders/0/projects/1"), ("GET", "/api/folders/0/providers"),
+                                 ("POST", "/api/folders/0/projects/1/pause"), ("POST", "/api/folders/0/projects/1/run"),
+                                 ("GET", "/api/state"), ("GET", "/api/browse"), ("POST", "/api/folders"),
+                                 ("POST", "/api/services"), ("POST", "/api/code"), ("POST", "/api/folders/0/projects")):
                 with self.subTest(headers=headers, path=path):
                     self.assertEqual(list(self.ask(method, path, status=status, **headers)), ["error"])
         project = self.project()
@@ -91,10 +97,10 @@ class AccessTests(DashboardCase):
     def test_unknown_addresses(self):
         self.plan("first")
         self.start()
-        for method, path in (("GET", "/../store.py"), ("GET", "/web/app.js"), ("GET", "/api/projects/1/run"),
-                             ("POST", "/api/projects/1"), ("POST", "/api/providers"), ("GET", "/api/projects/x")):
+        for method, path in (("GET", "/../store.py"), ("GET", "/web/app.js"), ("GET", "/api/folders/0/projects/1/run"),
+                             ("POST", "/api/folders/0/projects/1"), ("POST", "/api/folders/0/providers"), ("GET", "/api/folders/0/projects/x")):
             self.ask(method, path, status=404)
-        for method, path in (("GET", "/api/projects/7"), ("POST", "/api/projects/7/run"), ("POST", "/api/projects/7/pause")):
+        for method, path in (("GET", "/api/folders/0/projects/7"), ("POST", "/api/folders/0/projects/7/run"), ("POST", "/api/folders/0/projects/7/pause")):
             self.assertEqual(self.ask(method, path, status=400)["error"], "Unknown project")
 
 
@@ -111,10 +117,10 @@ class ProjectTests(DashboardCase):
         self.routes = [self.route("one", adapter)]
         self.plan("first", "second", "third")
         self.start()
-        self.ask("POST", "/api/projects/1/run")
+        self.ask("POST", "/api/folders/0/projects/1/run")
         self.assertTrue(asked.wait(10))
         self.assertEqual(self.states(), ["RUNNING", "QUEUED", "QUEUED"])
-        self.ask("POST", "/api/projects/1/pause")  # Would hang here if it waited for the lease.
+        self.ask("POST", "/api/folders/0/projects/1/pause")  # Would hang here if it waited for the lease.
         self.assertEqual(json.loads(self.cli("status", "1"))["paused"], 1)  # So would this.
         project = self.project()
         self.assertTrue(project["running"] and project["working"] and project["paused"])
@@ -122,13 +128,13 @@ class ProjectTests(DashboardCase):
         self.until(lambda: not self.project()["running"])
         self.assertEqual(self.states(), ["COMMITTED", "QUEUED", "QUEUED"])
         self.assertEqual(len(adapter.calls), 1)
-        self.ask("POST", "/api/projects/1/run")
+        self.ask("POST", "/api/folders/0/projects/1/run")
         self.until(lambda: self.states() == ["COMMITTED"] * 3)
         project = self.until(lambda: not (now := self.project())["running"] and now)
         self.assertEqual((project["paused"], project["working"], project["error"]), (0, False, None))
         self.assertEqual([task["needs"] for task in project["tasks"]], [[], [1], [2]])
         self.assertEqual(project["events"][0]["type"], "COMMITTED")
-        [row] = self.ask("GET", "/api/projects")["projects"]
+        [row] = self.ask("GET", "/api/folders/0/projects")["projects"]
         self.assertEqual((row["done"], row["tasks"], row["stuck"]), (3, 3, 0))
 
     def test_resume_before_the_pause_took_effect(self):
@@ -138,10 +144,10 @@ class ProjectTests(DashboardCase):
         self.routes = [self.route("one", adapter)]
         self.plan("first", "second")
         self.start()
-        self.ask("POST", "/api/projects/1/run")
+        self.ask("POST", "/api/folders/0/projects/1/run")
         self.assertTrue(asked.wait(10))
-        self.ask("POST", "/api/projects/1/pause")
-        self.ask("POST", "/api/projects/1/run")
+        self.ask("POST", "/api/folders/0/projects/1/pause")
+        self.ask("POST", "/api/folders/0/projects/1/run")
         answer.set()
         self.until(lambda: self.states() == ["COMMITTED"] * 2)
         self.assertEqual(len(adapter.calls), 2)
@@ -163,12 +169,12 @@ class ProjectTests(DashboardCase):
     def test_errors_are_shown(self):
         self.plan("first")
         self.start()
-        self.assertIn("--provider-config", self.ask("POST", "/api/projects/1/run", status=400)["error"])
+        self.assertIn("No AI services", self.ask("POST", "/api/folders/0/projects/1/run", status=400)["error"])
         self.routes = [self.route("one", ScriptedAdapter(RuntimeError("something odd")))]
-        self.ask("POST", "/api/projects/1/run")
+        self.ask("POST", "/api/folders/0/projects/1/run")
         project = self.until(lambda: (now := self.project())["error"] and now)
         self.assertEqual((project["running"], project["error"]), (False, "something odd"))
-        self.ask("POST", "/api/projects/1/run")
+        self.ask("POST", "/api/folders/0/projects/1/run")
         project = self.until(lambda: not (now := self.project())["running"] and now)
         self.assertEqual((project["error"], project["tasks"][0]["state"]), (None, "COMMITTED"))
 
@@ -193,6 +199,209 @@ class ProjectTests(DashboardCase):
         self.assertTrue(opened.is_set())
 
 
+class AppTests(DashboardCase):
+    """What a person does with the page alone: no command line and no files written by hand."""
+
+    def setUp(self):
+        super().setUp()
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name).resolve()
+        self.settings = Settings(self.home / "settings")
+        keys = patch.dict(os.environ)
+        keys.start()
+        self.addCleanup(keys.stop)
+        for name in ("GROQ_API_KEY", "OPENROUTER_API_KEY"):
+            os.environ.pop(name, None)
+
+    def begin(self, *folders):
+        server = Dashboard(folders, self.settings.routes, settings=self.settings)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.server = server
+        return server
+
+    def entry(self, model="openai/gpt-oss-20b", **changes):
+        until = time.time() + 1000
+        return {"provider": "groq", "account": "main", "model": model, "token_limits": {"prompt": 100, "completion": 100},
+                "pricing": {"reference": "checked", "valid_until": until, "provider_enforced_free_only": True},
+                "privacy": {"reference": "read", "valid_until": until, "no_sale": True, "automation_allowed": True},
+                "quotas": {"requests": {"limit": 5, "window_seconds": 60}}, **changes}
+
+    def services(self):
+        return self.ask("GET", "/api/folders/0/providers")["providers"]
+
+    def test_folders(self):
+        self.begin()
+        self.assertEqual(self.ask("GET", "/api/state")["folders"], [])
+        (self.home / "plain").mkdir()
+        (self.home / "plain" / "file").write_text("x")
+        subprocess.run(["git", "init", "-q", self.home / "empty"], check=True)
+        for path, create, message in (
+                ("", False, "Enter"), ("relative", False, "full path"), (str(self.home / "nowhere"), False, "does not exist"),
+                (str(self.home / "plain"), False, "not a Git repository"), (str(self.home / "empty"), False, "no commit"),
+                (str(self.home / "plain"), True, "not empty")):
+            with self.subTest(path=path, create=create):
+                self.assertIn(message, self.ask("POST", "/api/folders", {"path": path, "create": create}, status=400)["error"])
+        self.assertEqual(list((self.home / "plain").iterdir()), [self.home / "plain" / "file"])
+        self.assertEqual(self.ask("POST", "/api/folders", {"path": str(self.home / "new"), "create": True}), {"folder": 0})
+        self.assertEqual(self.ask("POST", "/api/folders", {"path": self.repo}), {"folder": 1})
+        self.assertEqual(self.ask("POST", "/api/folders", {"path": str(self.home / "new")}), {"folder": 0})
+        self.assertEqual(self.settings.folders(), [self.home / "new", Path(self.repo).resolve()])
+        listing = self.ask("GET", f"/api/browse?path={self.home}")
+        self.assertEqual([(item["name"], item["project"]) for item in listing["folders"]],
+                         [("empty", True), ("new", True), ("plain", False), ("settings", False)])
+        self.assertEqual(self.ask("GET", "/api/folders/9/projects", status=400)["error"], "Unknown folder")
+
+    def test_services_and_keys(self):
+        self.begin(Path(self.repo))
+        self.assertIn("API key", self.ask("POST", "/api/services", {"entry": self.entry()}, status=400)["error"])
+        secret = "gsk_" + "a" * 30
+        self.ask("POST", "/api/services", {"entry": self.entry(), "key": secret})
+        self.ask("POST", "/api/services", {"entry": self.entry("openai/gpt-oss-120b")})
+        self.assertEqual([route["accepts"] for route in self.services()], [["public"]] * 2)
+        files = {path.name: path for path in self.settings.directory.iterdir()}
+        self.assertEqual(set(files), {"keys.json", "services.json"})
+        self.assertEqual({path.stat().st_mode & 0o777 for path in files.values()}, {0o600})
+        self.assertEqual(self.settings.directory.stat().st_mode & 0o777, 0o700)
+        self.assertNotIn(secret, files["services.json"].read_text())
+        self.assertNotIn(secret, json.dumps([self.services(), self.ask("GET", "/api/state")]))
+        self.assertEqual(self.settings.routes()[0].adapter._credential(), secret)
+
+        before = files["services.json"].read_text()
+        for entry, message in ((self.entry(model="groq/compound"), "Unsupported"), (self.entry(), "once"),
+                               (self.entry("other", account="second"), "one account"), (self.entry("other", api_key=secret), "Unknown setting"),
+                               (self.entry("other", pricing={}), "Missing review"), ([], "Unknown setting")):
+            with self.subTest(message=message):
+                self.assertIn(message, self.ask("POST", "/api/services", {"entry": entry}, status=400)["error"])
+        self.assertEqual(files["services.json"].read_text(), before)
+
+        name = "groq/main/openai/gpt-oss-20b"
+        self.ask("POST", "/api/services", {"entry": self.entry(enabled=False), "replaces": name})
+        found = {route["key"]: route for route in self.services()}
+        self.assertEqual((found[name]["refusal"], found[name]["entry"]["enabled"]), ("disabled", False))
+        self.ask("POST", "/api/services/remove", {"service": name})
+        self.assertEqual([route["model"] for route in self.services()], ["openai/gpt-oss-120b"])
+        self.ask("POST", "/api/services/remove", {"service": name}, status=400)
+
+    def test_a_stopped_service_can_be_used_again_but_a_waiting_time_stays(self):
+        adapters = [ScriptedAdapter(ProviderError(401)), ScriptedAdapter(ProviderError(429, retry_after=60))]
+        routes = [self.route("refused", adapters[0]), self.route("limited", adapters[1])]
+        self.plan("first")
+        with controller(self.repo, routes=routes) as app:
+            app.run(1)
+        self.begin(Path(self.repo))
+        for route in routes:
+            self.ask("POST", "/api/folders/0/providers/unpark", {"service": route.key})
+        with controller(self.repo, routes=routes) as app:
+            found = {route["provider"]: route for route in provider_list(app)}
+        self.assertIsNone(found["refused"]["disabled_reason"])
+        self.assertIsNotNone(found["limited"]["cooldown_until"])
+
+    def test_create_a_project(self):
+        self.begin(Path(self.repo))
+        form = {"goal": " Add codes ", "privacy": "public", "check": "python3 -m unittest -k 'a b'"}
+        for change, message in (({"goal": " "}, "nonempty"), ({"check": ""}, "command"), ({"check": "'"}, "quotation"),
+                                ({"privacy": "any"}, "privacy"), ({"goal": "use password=abc"}, "secret"),
+                                ({"allowed": "../x"}, "relative")):
+            with self.subTest(change=change):
+                self.assertIn(message, self.ask("POST", "/api/folders/0/projects", {**form, **change}, status=400)["error"].lower()
+                              .replace("no closing ", ""))
+        self.assertEqual(self.ask("POST", "/api/folders/0/projects", form), {"project": 1})
+        self.ask("POST", "/api/folders/0/projects", {**form, "steps": "one\n\n two \n", "allowed": "src\ndocs", "review": False,
+                                                     "edit_tests": True})
+        first, second = self.project(1), self.project(2)
+        self.assertEqual((first["goal"], first["policy"], first["privacy"]), ("Add codes", "zero-cost", "public"))
+        self.assertEqual([task["kind"] for task in first["tasks"]], ["plan"])
+        self.assertEqual(first["coding"], {"check": ["python3", "-m", "unittest", "-k", "a b"], "read_only": [],
+                                           "allowed": [], "edit_tests": False, "review": True})
+        self.assertEqual([task["objective"] for task in second["tasks"]], ["one", "two"])
+        self.assertEqual((second["coding"]["allowed"], second["coding"]["review"], second["coding"]["edit_tests"]),
+                         (["src", "docs"], False, True))
+
+    def test_read_and_take_over_the_result(self):
+        path = "/api/folders/0/projects/1"
+        with controller(self.repo, routes=[self.route("one", ScriptedAdapter())]) as app:
+            app.plan("demo", ["first"], policy="zero-cost")
+            app.run(1)
+        self.begin(Path(self.repo))
+        self.assertIn("+first", self.ask("GET", path + "/changes")["changes"])
+        self.assertFalse(self.project()["merged"])
+        output = Path(self.repo, "relaymind-output/task-1.txt")
+        output.parent.mkdir()
+        output.write_text("mine")  # Git must not write over it.
+        self.assertIn("Nothing was changed", self.ask("POST", path + "/merge", {}, status=400)["error"])
+        self.git("add", "-A")
+        self.assertIn("not committed", self.ask("POST", path + "/merge", {}, status=400)["error"])
+        self.git("-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "mine")
+        self.assertIn("same places", self.ask("POST", path + "/merge", {}, status=400)["error"])
+        self.assertEqual((output.read_text(), self.git("status", "--porcelain")), ("mine", ""))
+        self.git("reset", "-q", "--hard", "HEAD^")
+        self.ask("POST", path + "/merge", {})
+        self.assertEqual((output.read_text(), self.git("status", "--porcelain")), ("first\n", ""))
+        self.assertTrue(self.project()["merged"])
+
+    def test_double_click_starts_once_and_shows_it_again(self):
+        shown, pages = threading.Semaphore(0), []
+
+        def show(port, code):
+            pages.append((port, code))
+            shown.release()
+
+        self.assertIsNone(code_from_running(self.settings))
+        self.settings.remember_folders([Path(self.repo), self.home / "deleted"])
+        servers, original = [], Dashboard.serve_forever
+        with patch("builtins.print"), patch("relaymind.dashboard.Dashboard.serve_forever", autospec=True,
+                                             side_effect=lambda server: servers.append(server) or original(server, .02)):
+            thread = threading.Thread(target=open_app, args=(self.settings,), kwargs={"port": 0, "parallel": 1, "show": show}, daemon=True)
+            thread.start()
+            self.assertTrue(shown.acquire(timeout=10))
+            self.until(lambda: servers)
+            open_app(self.settings, port=0, parallel=1, show=show)
+        self.server = servers[0]
+        self.addCleanup(self.server.shutdown)
+        self.assertEqual(len(servers), 1)
+        self.assertEqual([port for port, _ in pages], [self.server.server_port] * 2)
+        self.assertEqual((self.settings.directory / "running.json").stat().st_mode & 0o777, 0o600)
+        for _, code in pages:
+            self.assertNotEqual(code, self.server.key)
+            self.assertEqual(self.ask("POST", "/api/enter", {"code": code}, Authorization=""), {"key": self.server.key})
+            self.assertIn("already used", self.ask("POST", "/api/enter", {"code": code}, Authorization="", status=400)["error"])
+        self.ask("POST", "/api/code", {}, Authorization="", status=401)
+        self.assertEqual([folder["path"] for folder in self.ask("GET", "/api/state")["folders"]], [self.repo])
+
+    def test_the_file_to_double_click(self):
+        root = Path(__file__).parents[1]
+        self.assertIn(b"\r\n", (root / "Octopus Relay.bat").read_bytes())
+        for name in ("start.sh", "Octopus Relay.command"):
+            self.assertTrue(os.access(root / name, os.X_OK))
+            self.assertNotIn(b"\r", (root / name).read_bytes())
+        copy = self.home / "a folder with spaces"
+        copy.mkdir()
+        for name in ("start.sh", "Octopus Relay.command"):
+            shutil.copy(root / name, copy)
+        (copy / "relaymind").mkdir()
+        (copy / "relaymind" / "__main__.py").write_text("import sys; print('started', sys.argv[1:])")
+        tools = self.home / "tools"
+        tools.mkdir()
+        (tools / "bwrap").symlink_to("/bin/true")
+        result = subprocess.run([copy / "Octopus Relay.command"], cwd="/", capture_output=True, text=True, timeout=20, input="n\n",
+                                env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "started ['app']"), result.stderr)
+
+    def test_browse_keeps_to_folders(self):
+        (self.home / ".hidden").mkdir()
+        (self.home / "file").write_text("x")
+        self.assertEqual([item["name"] for item in browse(str(self.home))["folders"]], ["settings"])
+        for path in (str(self.home / "file"), "relative"):
+            with self.assertRaises(ValueError):
+                browse(path)
+        inner = open_folder(str(self.home / "made"), create=True) / "inner"
+        inner.mkdir()
+        self.assertEqual(open_folder(str(inner)), self.home / "made")
+
+
 class ProviderTests(DashboardCase):
     def test_shows_what_the_router_would_decide(self):
         now, terms = time.time(), PolicyEvidence("terms", time.time() + 1000, no_sale=True, automation_allowed=True)
@@ -208,7 +417,7 @@ class ProviderTests(DashboardCase):
         with controller(self.repo, routes=self.routes) as app:
             app.run(1)
         self.start()
-        data = self.ask("GET", "/api/providers")
+        data = self.ask("GET", "/api/folders/0/providers")
         found = {route["provider"]: route for route in data["providers"]}
         self.assertEqual([route["provider"] for route in data["providers"]][:3], ["refused", "limited", "used"])
         self.assertEqual(found["used"]["accepts"], ["public", "private"])
@@ -231,9 +440,9 @@ class ProviderTests(DashboardCase):
             return loads.pop(0)()
 
         self.start(load)
-        self.assertEqual(self.ask("GET", "/api/providers")["providers"], [])
-        self.assertIsNone(self.ask("GET", "/api/providers")["providers"][0]["review_ends"])
-        self.assertIn("entry 1", self.ask("GET", "/api/providers", status=400)["error"])
+        self.assertEqual(self.ask("GET", "/api/folders/0/providers")["providers"], [])
+        self.assertIsNone(self.ask("GET", "/api/folders/0/providers")["providers"][0]["review_ends"])
+        self.assertIn("entry 1", self.ask("GET", "/api/folders/0/providers", status=400)["error"])
 
     def test_request_on_its_way_counts_as_used(self):
         route = self.route("one", ScriptedAdapter(), quotas={"requests": Quota(3, 60)})
