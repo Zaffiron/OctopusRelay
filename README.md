@@ -148,6 +148,9 @@ Replace them only after verifying the actual route. To configure Groq, use
   plan. The default, `json_object`, works with more models. An OpenRouter endpoint
   must list `response_format`, or `structured_outputs` for `json_schema`, among
   its supported parameters to act as supervisor.
+- On Groq, prefer `json_schema` with `openai/gpt-oss-20b`. In the live test of
+  2026-12-29 one of its 7 plans in `json_object` mode left out required fields and
+  was rejected. All 6 plans in `json_schema` mode were valid. The sample is small.
 - A planning request reserves about 1,300 tokens more than the configured
   limits, for its longer instructions. Reasoning models spend part of the
   completion limit on thinking, so 2048 is a safer value for them than 128.
@@ -164,6 +167,11 @@ Replace them only after verifying the actual route. To configure Groq, use
 The adapters exercise the current Phase 1 text acceptance contract. They ask for
 the objective verbatim and add the final newline if the model leaves it out. The
 controller validates every byte before creating a checkpoint. Cloud tests use mocked HTTP responses.
+
+Live status on 2026-12-29, with free accounts and public text: Groq planned and
+completed projects. OpenRouter accepted the key, but the only free text model with
+zero data retention (`z-ai/glm-5.3:free` at `decart/fp4`) answered every request with
+a 429, so its answers and cost evidence are not confirmed live.
 
 ## Recovery
 
