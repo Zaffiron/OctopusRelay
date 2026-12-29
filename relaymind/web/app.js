@@ -67,6 +67,7 @@ const REASONS = {
   rate_limit_reset_unknown: "it refused a request and did not say until when",
   no_eligible_route: "no AI service can take it now", check_passed: "the check passed", review_approved: "the reviewer approved",
   review_rejected: "the reviewer found a problem", failed: "the check failed", interrupted: "the run was interrupted",
+  answer_not_json: "the answer was cut off or not in the required format",
   rate_limited: "it reached its limit", transient_failure: "it did not answer",
 };
 const reason = code => REASONS[code] ?? String(code).replaceAll("_", " ");
@@ -150,7 +151,7 @@ function taskRow(task, project, numbers) {
   if (task.rejected?.length) more.push(el("details", { dataset: { key: `rejected-${task.id}` } },
     el("summary", {}, `${count(task.rejected.length, "answer")} turned down`),
     el("ul", {}, task.rejected.map(item => el("li", {}, `${service(item.provider)}: `
-      + (item.review?.verdict === "reject" ? item.review.summary : reason(item.result)))))));
+      + (item.review?.verdict === "reject" ? `the reviewer said: ${item.review.summary}` : reason(item.result)))))));
   return el("li", { className: "task" }, el("span", { className: "quiet" }, String(numbers.get(task.id) ?? "")),
     el("p", {}, task.kind === "plan" ? "Split the goal into tasks" : task.objective),
     el("span", { className: `state ${tone}` }, sentence), more.length > 0 && el("div", { className: "more" }, more));
@@ -166,7 +167,7 @@ const EVENTS = {
   RUNNING: p => `sent to ${p.provider === "mock" ? "the offline worker" : service(p.provider)}`,
   COMMITTED: () => "done", NEEDS_REVIEW: p => `stopped and needs you: ${reason(p.reason)}`,
   RETRY_WAIT: p => `waits until ${when(p.retry_at)}`, BLOCKED: p => `blocked: ${reason(p.reason)}`,
-  QUEUED: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}` : reason(p.reason ?? "queued"),
+  QUEUED: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}` : p.reason && reason(p.reason),
 };
 
 function eventRow(event, numbers) {
@@ -184,8 +185,12 @@ function projectPage(project) {
   const done = work.filter(task => task.state === "COMMITTED").length, finished = work.length > 0 && done === work.length;
   const active = isActive(project), stuck = project.tasks.filter(task => task.state === "NEEDS_REVIEW");
   const inFlight = active && project.tasks.some(task => ACTIVE.includes(task.state));
+  const held = new Set(stuck.map(task => task.id));  // These, and all that need them, cannot go on.
+  for (const task of work) if (task.needs.some(id => held.has(id))) held.add(task.id);
+  const over = !active && project.tasks.every(task => held.has(task.id) || ["COMMITTED", "ACCEPTED"].includes(task.state));
   let state = "Not running";
   if (finished) state = "Finished";
+  else if (over) state = "Stopped";
   else if (project.paused) state = inFlight ? "Pausing. The request that is on its way may still finish" : "Paused";
   else if (active) state = "Running";
   const [label, action] = project.paused ? ["Resume", "run"] : active ? ["Pause", "pause"] : ["Run", "run"];
@@ -196,12 +201,12 @@ function projectPage(project) {
       el("div", {}, el("h1", { className: project.goal.length > 120 ? "long" : "" }, project.goal), el("p", { className: "quiet" },
         `${state}. ${work.length ? `${done} of ${count(work.length, "task")} done.` : "No tasks yet."} Its data is classed as ${project.privacy}.`),
         el("progress", { max: Math.max(1, work.length), value: done, ariaLabel: "Tasks done" })),
-      !finished && el("button", { type: "button", className: "action" + (label === "Pause" ? " plain" : ""),
+      !over && el("button", { type: "button", className: "action" + (label === "Pause" ? " plain" : ""),
         dataset: { key: "action" }, onclick: event => act(event.currentTarget, `projects/${project.id}/${action}`) }, label)),
     project.error && el("p", { className: "note bad", role: "alert" }, `The run stopped. ${project.error}`),
     stuck.length > 0 && el("p", { className: "note" }, stuck.some(task => task.kind === "plan")
       ? "No usable plan came back after several tries. Create the project again with a clearer goal or your own steps."
-      : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down.`),
+      : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down. The accepted work is kept, and a new project can do the rest.`),
     work.length > 1 && el("section", {}, el("h2", {}, "Order of the tasks"), graph(work, project, numbers)),
     el("section", {}, el("h2", {}, "Tasks"), el("ol", { className: "rows" },
       planning && planning.state !== "ACCEPTED" && taskRow(planning, project, numbers),

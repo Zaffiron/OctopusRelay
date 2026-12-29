@@ -6,6 +6,7 @@ export default async ({ page }) => {
   await see("Finished.");
   await see("<img src=x onerror=document.title='broken'>");
   if (await page.locator("img").count() || await page.title() !== "Octopus Relay") throw new Error("A goal was read as HTML");
+  if (await page.getByRole("button", { name: /^(Run|Pause|Resume)$/ }).count()) throw new Error("Nothing is left to run");
   await page.getByRole("button", { name: "AI services" }).click();
   await page.getByRole("heading", { name: "echo" }).first().waitFor();
   const text = await page.locator("#providers").innerText();
