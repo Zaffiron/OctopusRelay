@@ -6,11 +6,13 @@ import os
 import re
 from pathlib import Path
 
-from .cloud_adapters import GroqAdapter, OpenRouterAdapter
+from .cloud_adapters import CloudflareAdapter, GroqAdapter, OpenRouterAdapter
 from .providers import PolicyEvidence, Quota, Route
 
 GROQ_MODEL = re.compile(r"(?!.*compound)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*", re.IGNORECASE)
 OPENROUTER_FREE_MODEL = re.compile(r"(?!openrouter/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
+CLOUDFLARE_MODEL = re.compile(r"@cf/[a-z0-9_.-]+/[a-z0-9_.-]+", re.IGNORECASE)
+CLOUDFLARE_ACCOUNT = re.compile(r"[0-9a-f]{32}")
 OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
 
 
@@ -66,6 +68,11 @@ def _config_route(entry):
             raise ValueError("OpenRouter requires a single reviewed downstream provider slug")
         adapter_type, credential_name = OpenRouterAdapter, "OPENROUTER_API_KEY"
         options = {"endpoint": endpoint}
+    elif provider == "cloudflare" and CLOUDFLARE_MODEL.fullmatch(model):
+        if not CLOUDFLARE_ACCOUNT.fullmatch(account):
+            raise ValueError("The account of a Cloudflare route is its 32-character account ID")
+        adapter_type, credential_name = CloudflareAdapter, "CLOUDFLARE_API_TOKEN"
+        options = {"account": account}
     else:
         raise ValueError("Unsupported provider or model for zero-cost routing")
 
@@ -96,6 +103,8 @@ def load_cloud_routes(path):
             raise ValueError(f"Invalid provider review at entry {index}") from None
     # Groq limits each model by itself. OpenRouter's free limit covers all free models of an account
     # together, which separate quotas per route cannot express.
-    if sum(route.provider == "openrouter" for route in routes) > 1:
-        raise ValueError("Configure at most one OpenRouter route")
+    # Cloudflare's daily allowance is shared by all models as well.
+    for provider, name in (("openrouter", "OpenRouter"), ("cloudflare", "Cloudflare")):
+        if sum(route.provider == provider for route in routes) > 1:
+            raise ValueError(f"Configure at most one {name} route")
     return routes

@@ -177,6 +177,45 @@ class CloudAdapterTests(unittest.TestCase):
                 self.assertEqual(payload["response_format"]["json_schema"]["schema"], schema)
                 self.assertEqual(send.call_args.kwargs["timeout"], 180)
 
+    def cloudflare(self, **changes):
+        return {**route_review("groq"), "provider": "cloudflare", "account": "0123456789abcdef" * 2,
+                "model": "@cf/example/coder", **changes}
+
+    def test_cloudflare_request_names_the_account_and_hides_the_token(self):
+        with patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": "test-cf"}):
+            route, = self.routes(self.cloudflare())
+            self.assertTrue(route.enabled)
+            with patch("urllib.request.OpenerDirector.open",
+                       return_value=self.complete(route.model, content="{}")) as send:
+                result = route.adapter.invoke(route.model, Request("task", "public", "code"))
+        sent = send.call_args.args[0]
+        self.assertEqual(sent.full_url, "https://api.cloudflare.com/client/v4/accounts/"
+                                        "0123456789abcdef0123456789abcdef/ai/v1/chat/completions")
+        self.assertEqual(sent.get_header("Authorization"), "Bearer test-cf")
+        self.assertEqual(json.loads(sent.data)["max_tokens"], 128)
+        self.assertEqual((result.output, result.usage), (b"{}", {"tokens": 12}))
+        self.assertNotIn("test-cf", repr(route))
+
+    def test_cloudflare_refusals_name_a_wait_only_for_known_codes(self):
+        with patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": "test-cf"}):
+            route, = self.routes(self.cloudflare())
+            for body, delay in (({"errors": [{"code": 3036}]}, 3600), ({"errors": [{"code": 3040}]}, 30),
+                                ({"errors": [{"code": 1}]}, None), ({"errors": [{"code": [1]}]}, None),
+                                ({"errors": None}, None), ([], None)):
+                error = HTTPError("url", 429, "", Message(), io.BytesIO(json.dumps(body).encode()))
+                with self.subTest(body=body), patch("urllib.request.OpenerDirector.open", side_effect=error), \
+                        self.assertRaises(ProviderError) as caught:
+                    route.adapter.invoke(route.model, Request("task", "public"))
+                self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, delay))
+
+    def test_cloudflare_configuration_is_strict(self):
+        for changes in ({"account": "short"}, {"account": "../" + "a" * 29}, {"model": "openai/gpt-oss-20b"},
+                        {"model": "@cf/a/../b"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.routes(self.cloudflare(**changes))
+        with self.assertRaisesRegex(ValueError, "one Cloudflare route"):
+            self.routes(self.cloudflare(), self.cloudflare(model="@cf/example/other"))
+
     def test_two_groq_models_but_one_openrouter_model(self):
         self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)
         with self.assertRaisesRegex(ValueError, "one OpenRouter route"):
