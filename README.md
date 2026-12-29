@@ -185,7 +185,7 @@ command returns. Inspect `events` for the reasons. Access denials and
 429s with unknown reset times park the affected route persistently. Operator
 controls for clearing those conditions are pending.
 
-## Groq, OpenRouter and Cloudflare
+## Groq and OpenRouter
 
 Live routes require a trusted local JSON file passed to `run` or `resume` with
 `--provider-config /path/to/routes.json`. The controller ships with an empty
@@ -194,8 +194,8 @@ downstream provider or endpoint slug. The operator verifies availability,
 provider-enforced free-only billing, quotas, allowed automation and applicable
 privacy terms, and records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
-bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY` and `CLOUDFLARE_API_TOKEN`, scoped to
-`api.groq.com`, `openrouter.ai` and `api.cloudflare.com` respectively.
+bindings as `GROQ_API_KEY` and `OPENROUTER_API_KEY`, scoped to
+`api.groq.com` and `openrouter.ai` respectively.
 
 The following example deliberately uses placeholders and expired reviews.
 Replace them only after verifying the actual route. To configure Groq, use
@@ -238,12 +238,6 @@ Replace them only after verifying the actual route. To configure Groq, use
   zero price caps, collection denied and zero data retention. Verify that the
   reviewed account has paid add-ons disabled. An unexpected model or cost
   response parks the route and discards the output.
-- Cloudflare Workers AI takes `"provider": "cloudflare"`, a model such as
-  `@cf/google/gemma-4-26b-a4b-it`, no `endpoint`, and your 32-character account ID as `account`.
-  Use an account on the Workers Free plan: it refuses requests above its daily allowance, while
-  the paid plan charges for them. The allowance counts neurons, and all models share it, so
-  configure one route. For a safe `tokens` quota per day, divide the allowance by the model's
-  neurons per output token, the dearer kind. The adapter has only been tested with simulated answers.
 - `"plan_format": "json_schema"` makes the provider enforce the shape of a
   plan. The default, `json_object`, works with more models. An OpenRouter endpoint
   must list `response_format`, or `structured_outputs` for `json_schema`, among

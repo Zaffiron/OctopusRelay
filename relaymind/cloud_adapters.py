@@ -87,10 +87,6 @@ class ChatAdapter:
     def _is_invalid_answer(self, error):
         return False
 
-    def _refusal_delay(self, error):
-        """Seconds to wait after a 429 that names no time itself, or None if that is unknown."""
-        return None
-
     def _options(self):
         return {}
 
@@ -136,8 +132,6 @@ class ChatAdapter:
                     # The model's fault, not the request's: count it as an answer, so retries end.
                     return Result(b"")
                 delay = self._retry_delay(error.headers, time.time())
-                if delay is None and error.code == 429:
-                    delay = self._refusal_delay(error)
                 raise ProviderError(error.code, retry_after=delay) from None
             finally:
                 error.close()
@@ -237,24 +231,3 @@ class OpenRouterAdapter(ChatAdapter):
                 pass
         # Quarantine unexpected, unparseable or missing cost evidence.
         raise RouteSafetyError()
-
-
-class CloudflareAdapter(ChatAdapter):
-    """Workers AI on a free plan, which stops at its daily allowance instead of charging for more."""
-
-    completion_limit_field = "max_tokens"
-    # Refusals carry a code and no time. The allowance is daily, but the hour at which it returns is
-    # not documented, so ask once an hour. A lack of capacity passes sooner.
-    REFUSALS = {3036: 3600, 3040: 30}
-
-    def __init__(self, *, account, **kwargs):
-        super().__init__(**kwargs)
-        self.url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"
-
-    def _refusal_delay(self, error):
-        try:
-            codes = [entry["code"] for entry in json.loads(error.read(MAX_RESPONSE_BYTES))["errors"]]
-        except (OSError, HTTPException, ValueError, RecursionError, KeyError, TypeError):
-            return None
-        return max((self.REFUSALS[code] for code in codes if type(code) is int and code in self.REFUSALS),
-                   default=None)
