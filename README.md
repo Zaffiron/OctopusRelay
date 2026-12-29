@@ -185,7 +185,7 @@ command returns. Inspect `events` for the reasons. Access denials and
 429s with unknown reset times park the affected route persistently. Operator
 controls for clearing those conditions are pending.
 
-## Groq and OpenRouter
+## Groq, OpenRouter and local models
 
 Live routes require a trusted local JSON file passed to `run` or `resume` with
 `--provider-config /path/to/routes.json`. The controller ships with an empty
@@ -238,6 +238,12 @@ Replace them only after verifying the actual route. To configure Groq, use
   zero price caps, collection denied and zero data retention. Verify that the
   reviewed account has paid add-ons disabled. An unexpected model or cost
   response parks the route and discards the output.
+- A model on your own computer needs no account or key. Start any server that speaks the
+  OpenAI chat protocol, such as llama.cpp's `llama-server` or Ollama, and add a route with
+  `"provider": "local"`, its `port`, and the model name that the server reports. Requests go only to
+  `127.0.0.1` and never through a proxy. A server could still pass them on, so check that yours
+  does not. Ollama does that for models with `cloud` in their name, which are refused. Requests may
+  take up to 30 minutes, because a computer without a graphics card is slow.
 - `"plan_format": "json_schema"` makes the provider enforce the shape of a
   plan. The default, `json_object`, works with more models. An OpenRouter endpoint
   must list `response_format`, or `structured_outputs` for `json_schema`, among
@@ -275,7 +281,7 @@ its per-minute limit and correcting one cut-off answer. The existing test passed
 commit. The result still had faults: the task that asked for more tests was accepted without
 any, and the cart and the receipt round one total differently. A check catches only
 what it tests, so give it good tests and review the result. OpenRouter answered every
-request with a 429, so a live project across two providers is still to be shown.
+request with a 429.
 
 Live reviews on the same day, with `openai/gpt-oss-20b` and `openai/gpt-oss-120b` taking turns
 as writer and reviewer: a new run of the demo completed 3 tasks, each approved by the other
@@ -290,6 +296,15 @@ three modules took about two minutes, twice. Much of that was waiting for Groq's
 limits. In the first run one clash was redone and one rejected change was repaired, but the planner
 had missed a dependency, so two modules passed every test and did not fit together. Since then a
 task waits unless the plan clearly calls it independent, and the second run fitted together.
+
+First project across two providers, on the same day: Groq's two models and a local
+Qwen3-Coder 30B, compressed to 12 GB and run by `llama-server` on 4 processor cores with 16 GB of
+memory (`--no-repack` was needed to fit). They completed a shop with four new modules in just over
+3 minutes. Groq wrote three modules and the local model one, and each reviewed work of the other.
+The 7 tests passed in 5 repeated sandbox runs of the final commit. Checks by hand then found
+faults that tests and reviews had missed: the coupon is one cent too low for some amounts, an
+order that lists one item twice can fail after part of the stock was taken, and the stock module
+lacks the tests that its task asked for.
 
 Live status on 2026-12-29, with free accounts and public text: Groq planned and
 completed projects. OpenRouter accepted the key, but the only free text model with

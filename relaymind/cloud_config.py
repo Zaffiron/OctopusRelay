@@ -6,11 +6,13 @@ import os
 import re
 from pathlib import Path
 
-from .cloud_adapters import GroqAdapter, OpenRouterAdapter
+from .cloud_adapters import GroqAdapter, LocalAdapter, OpenRouterAdapter
 from .providers import PolicyEvidence, Quota, Route
 
 GROQ_MODEL = re.compile(r"(?!.*compound)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*", re.IGNORECASE)
 OPENROUTER_FREE_MODEL = re.compile(r"(?!openrouter/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
+# Ollama passes models with "cloud" in their tag on to its own servers, so those are not local.
+LOCAL_MODEL = re.compile(r"(?!.*cloud)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[a-z0-9_.-]+)?", re.IGNORECASE)
 OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
 
 
@@ -66,18 +68,27 @@ def _config_route(entry):
             raise ValueError("OpenRouter requires a single reviewed downstream provider slug")
         adapter_type, credential_name = OpenRouterAdapter, "OPENROUTER_API_KEY"
         options = {"endpoint": endpoint}
+    elif provider == "local" and LOCAL_MODEL.fullmatch(model):
+        port = entry["port"]
+        if type(port) is not int or not 0 < port < 65536:
+            raise ValueError("A local route needs the port of the model server on this computer")
+        adapter_type, credential_name = LocalAdapter, None
+        options = {"port": port}
     else:
         raise ValueError("Unsupported provider or model for zero-cost routing")
 
+    def credential():
+        return os.environ.get(credential_name) if credential_name else "none"
+
     adapter = adapter_type(
-        credential=lambda: os.environ.get(credential_name), model=model,
+        credential=credential, model=model,
         prompt_token_limit=token_limits["prompt"], completion_token_limit=token_limits["completion"],
         plan_format=plan_format, **options,
     )
     return Route(
         provider=provider, account=account, model=model, adapter=adapter, quotas=quotas,
         review=privacy, free_models=frozenset({model}), pricing_reference=pricing["reference"],
-        free_until=pricing["valid_until"], paid_fallback=False, enabled=bool(os.environ.get(credential_name)),
+        free_until=pricing["valid_until"], paid_fallback=False, enabled=bool(credential()),
         priority=priority, context_bytes=context,
     )
 
