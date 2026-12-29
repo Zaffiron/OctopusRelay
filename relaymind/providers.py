@@ -18,6 +18,7 @@ CREDENTIAL_MARKER = re.compile(
 class Request:
     objective: str
     classification: str
+    kind: str = "work"  # "plan" asks a supervisor to split the objective into tasks.
 
 
 @dataclass(frozen=True)

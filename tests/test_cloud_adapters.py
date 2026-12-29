@@ -11,9 +11,10 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from relaymind.__main__ import main
-from relaymind.cloud_adapters import RejectRedirects, retry_after
+from relaymind.cloud_adapters import PLAN_OVERHEAD, RejectRedirects, retry_after
 from relaymind.cloud_config import load_cloud_routes
 from relaymind.controller import controller
+from relaymind.supervisor import PLAN_SCHEMA
 
 
 def route_review(provider):
@@ -59,9 +60,9 @@ class CloudAdapterTests(unittest.TestCase):
         self.config.write_text(json.dumps(entries), encoding="utf-8")
         return load_cloud_routes(self.config)
 
-    def complete(self, model, *, cost=0):
+    def complete(self, model, *, cost=0, content="demo\n"):
         return FakeResponse({
-            "model": model, "choices": [{"finish_reason": "stop", "message": {"content": "demo\n"}}],
+            "model": model, "choices": [{"finish_reason": "stop", "message": {"content": content}}],
             "usage": {"total_tokens": 12, "cost": cost},
         })
 
@@ -74,7 +75,7 @@ class CloudAdapterTests(unittest.TestCase):
         output = io.StringIO()
         with patch("urllib.request.OpenerDirector.open", side_effect=[rate_limit, expected]) as send, \
                 patch("sys.stdout", output):
-            with patch("sys.argv", ["relaymind", "--repo", self.repo, "plan", "demo", "--routing",
+            with patch("sys.argv", ["relaymind", "--repo", self.repo, "plan", "demo", "--step", "demo", "--routing",
                                     "zero-cost", "--privacy", "public"]):
                 main()
             output.seek(0)
@@ -94,8 +95,11 @@ class CloudAdapterTests(unittest.TestCase):
             self.assertEqual(payload["model"], model)
             self.assertFalse(payload["stream"])
             self.assertNotIn("models", payload)
-            self.assertEqual(payload["max_completion_tokens"], 128)
+            self.assertNotIn("response_format", payload)
+            self.assertNotIn("urllib", call.get_header("User-agent").lower())
+        self.assertEqual(json.loads(calls[0].data)["max_completion_tokens"], 128)
         payload = json.loads(calls[1].data)
+        self.assertEqual(payload["max_tokens"], 128)
         self.assertEqual(payload["plugins"], [])
         self.assertEqual(payload["provider"], {
             "only": ["example/verified-endpoint"], "order": ["example/verified-endpoint"],
@@ -111,6 +115,53 @@ class CloudAdapterTests(unittest.TestCase):
                 "SELECT used FROM quota_charges WHERE dimension='tokens' ORDER BY attempt"
             ).fetchall()
             self.assertEqual([row[0] for row in usage], [4224, 12])
+
+    def test_supervisor_replaced_after_429_then_plan_runs(self):
+        self.openrouter["plan_format"] = "json_schema"
+        groq, openrouter = self.routes(self.groq, self.openrouter)
+        headers = Message()
+        headers["Retry-After"] = "3600"
+        rate_limit = HTTPError(groq.adapter.url, 429, "Too Many Requests", headers, io.BytesIO(b""))
+        plan = self.complete(openrouter.model, content=json.dumps({
+            "plan_version": 1, "rationale": "Two parts", "risks": [],
+            "tasks": [{"objective": "first", "depends_on": [], "acceptance": "a"},
+                      {"objective": "second", "depends_on": [1], "acceptance": "b"}]}))
+        # The second answer lacks the final newline, as chat models usually send it.
+        replies = [rate_limit, plan, self.complete(openrouter.model, content="first\n"),
+                   self.complete(openrouter.model, content="second")]
+        with patch("urllib.request.OpenerDirector.open", side_effect=replies) as send, \
+                controller(self.repo, routes=(groq, openrouter)) as app:
+            pid = app.plan("demo", [], policy="zero-cost", privacy="public", supervise=True)
+            app.run(pid)
+            states = [r[0] for r in app.db.execute("SELECT state FROM tasks ORDER BY id")]
+            self.assertEqual(states, ["ACCEPTED", "COMMITTED", "COMMITTED"])
+            reserved = [r[0] for r in app.db.execute(
+                "SELECT used FROM quota_charges WHERE dimension='tokens' AND route=?", (groq.key,))]
+            self.assertEqual(reserved, [4224 + PLAN_OVERHEAD])
+        payloads = [json.loads(call.args[0].data) for call in send.call_args_list]
+        self.assertEqual(payloads[0]["response_format"], {"type": "json_object"})
+        self.assertEqual(payloads[1]["response_format"]["json_schema"]["schema"], PLAN_SCHEMA)
+        self.assertEqual(payloads[1]["messages"][1]["content"], "demo")
+        self.assertNotIn("response_format", payloads[2])
+
+    def test_worker_text_must_match_apart_from_final_newline(self):
+        route, = self.routes(self.groq)
+        with patch("urllib.request.OpenerDirector.open",
+                   return_value=self.complete(route.model, content="demo ")), \
+                controller(self.repo, routes=(route,)) as app:
+            app.run(app.plan("demo", [], policy="zero-cost", privacy="public"))
+            self.assertEqual(app.db.execute("SELECT state FROM tasks").fetchone()[0], "NEEDS_REVIEW")
+
+    def test_openrouter_daily_limit_waits_for_its_reset_header(self):
+        route, = self.routes(self.openrouter)
+        for reset, expected in (("160000", 60), ("1000", 0), ("99999999999999", None), ("soon", None)):
+            with self.subTest(reset=reset):
+                headers = Message()
+                headers["X-RateLimit-Reset"] = reset
+                self.assertEqual(route.adapter._retry_delay(headers, 100), expected)
+        headers["Retry-After"] = "5"
+        self.assertEqual(route.adapter._retry_delay(headers, 100), 5)
+        self.assertIsNone(route.adapter._retry_delay(None, 100))
 
     def test_dropped_connection_falls_back_to_next_route(self):
         for error in (ConnectionResetError("dropped"), IncompleteRead(b"partial")):
@@ -171,6 +222,10 @@ class CloudAdapterTests(unittest.TestCase):
     def test_invalid_billing_and_unpinned_openrouter_models_are_rejected(self):
         self.groq["pricing"]["provider_enforced_free_only"] = False
         with self.assertRaisesRegex(ValueError, "free-only billing"):
+            self.routes(self.groq)
+        self.groq["pricing"]["provider_enforced_free_only"] = True
+        self.groq["plan_format"] = "text"
+        with self.assertRaisesRegex(ValueError, "plan_format"):
             self.routes(self.groq)
         for model in ("example/text", "openrouter/free", "openrouter/auto", "openrouter/auto:free"):
             with self.subTest(model=model):

@@ -52,6 +52,17 @@ PRAGMA user_version=2;
 """
 
 
+MIGRATION_3 = """
+ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';
+CREATE TABLE plans(
+    project INTEGER NOT NULL REFERENCES projects, version INTEGER NOT NULL,
+    task INTEGER NOT NULL REFERENCES tasks, supervisor TEXT NOT NULL, proposal TEXT NOT NULL,
+    PRIMARY KEY(project, version)
+);
+PRAGMA user_version=3;
+"""
+
+
 def connect(path):
     db = sqlite3.connect(path, isolation_level=None)
     db.row_factory = sqlite3.Row
@@ -64,7 +75,10 @@ def connect(path):
         version = 1
     if version == 1:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_2 + "COMMIT;")
-    elif version != 2:
+        version = 2
+    if version == 2:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_3 + "COMMIT;")
+    elif version != 3:
         raise ValueError("Unsupported database version")
     return db
 
