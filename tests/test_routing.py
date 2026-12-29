@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from relaymind.__main__ import run_project
+from relaymind.runner import run_project
 
 from relaymind.controller import controller
 from relaymind.providers import PolicyEvidence, ProviderError, Quota, Result, Route
@@ -294,7 +294,7 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual(len(second.calls), 1)
             self.now += seconds
 
-        with patch("relaymind.__main__.controller", side_effect=lambda directory, routes: self.app(*routes)), \
+        with patch("relaymind.runner.controller", side_effect=lambda directory, routes: self.app(*routes)), \
                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
             run_project(self.repo, pid, routes, wait_for_quota=True, clock=lambda: self.now, sleep=sleep)
         self.assertIn("120.000", stderr.getvalue())
@@ -323,7 +323,7 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual(len(adapter.calls), 1)
             self.now += seconds
 
-        with patch("relaymind.__main__.controller", side_effect=lambda directory, routes: self.app(*routes)), \
+        with patch("relaymind.runner.controller", side_effect=lambda directory, routes: self.app(*routes)), \
                 patch("sys.stderr", new_callable=io.StringIO):
             run_project(self.repo, pid, (route,), wait_for_quota=True, clock=lambda: self.now,
                         sleep=pause_during_sleep)

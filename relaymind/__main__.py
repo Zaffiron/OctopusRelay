@@ -4,51 +4,16 @@ import shlex
 import sqlite3
 import subprocess
 import sys
-import time
 from pathlib import Path, PurePosixPath
 
 from . import sandbox
 from .cloud_config import load_cloud_routes
+from .dashboard import project_status, serve
 from .controller import Coding, controller
 from .providers import CLASSIFICATIONS
 from .repository import Repository
+from .runner import run_project
 from .simulation import simulated_routes
-
-
-def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False, parallel=1,
-                clock=time.time, sleep=time.sleep):
-    """Run one batch at a time and release the repository lease before waiting."""
-    waiting_until = None
-    while True:
-        with controller(directory, routes=routes) as app:
-            if resume:
-                app.pause(pid, False)
-                resume = False
-
-            if waiting_until is not None:
-                if app.project(pid)["paused"]:
-                    return
-                retry_at = app.retry_at(pid)
-            else:
-                retry_at = None
-            now = clock()
-            if retry_at is None or retry_at <= now:
-                if app.run(pid, single_step=True, parallel=parallel):
-                    waiting_until = None
-                    continue
-                if not wait_for_quota or app.project(pid)["paused"]:
-                    return
-                retry_at = app.retry_at(pid)
-                if retry_at is None:
-                    return
-                now = clock()
-
-        if retry_at != waiting_until:
-            print(f"Waiting for quota. Next retry at Unix time {retry_at:.3f}.",
-                  file=sys.stderr, flush=True)
-        waiting_until = retry_at
-        # Poll for a pause or an updated deadline without holding the lease.
-        sleep(max(0, min(1, retry_at - now)))
 
 
 def check(args):
@@ -84,12 +49,16 @@ def main():
                       help="with --check, accept changes without the approval of a second model")
     plan.add_argument("--read-only", action="append", default=[], metavar="PATH",
                       help="with --check, also show this path to the command")
-    for name in ("run", "pause", "resume", "status", "events"):
+    for name in ("run", "pause", "resume", "status", "events", "dashboard"):
         command = commands.add_parser(name)
-        command.add_argument("project", type=int)
+        if name == "dashboard":
+            command.add_argument("--port", type=int, default=8765, help="0 picks a free port (default 8765)")
+        else:
+            command.add_argument("project", type=int)
         if name in ("run", "resume"):
             command.add_argument("--wait-for-quota", action="store_true",
                                  help="stay in the foreground and retry at known quota resets")
+        if name in ("run", "resume", "dashboard"):
             command.add_argument("--parallel", type=int, choices=range(1, 9), default=2, metavar="N",
                                  help="work on up to N independent tasks at a time, 1 to 8 (default 2)")
             mode = command.add_mutually_exclusive_group()
@@ -118,7 +87,15 @@ def main():
                 routes = simulated_routes() if args.simulate_providers else ()
             run_project(args.repo, args.project, routes, resume=args.command == "resume",
                         wait_for_quota=args.wait_for_quota, parallel=args.parallel)
-        with controller(args.repo) as app:
+        if args.command == "dashboard":
+            if args.provider_config:
+                load_cloud_routes(args.provider_config)  # Report a mistake now. Later edits are read as they come.
+            serve(args.repo, lambda: load_cloud_routes(args.provider_config) if args.provider_config
+                  else simulated_routes() if args.simulate_providers else [],
+                  port=args.port, parallel=args.parallel)
+            return
+        # Only planning needs the lease. The rest works while another process runs the project.
+        with controller(args.repo, lease=args.command == "plan") as app:
             if args.command == "list":
                 rows = app.db.execute("SELECT * FROM projects ORDER BY id")
                 print(json.dumps([dict(row) for row in rows], indent=2))
@@ -141,24 +118,9 @@ def main():
                 return
             if args.command == "pause":
                 app.pause(pid, True)
-            tasks = app.db.execute(
-                """SELECT id,kind,objective,state,fence,retry_at,revision,evidence FROM tasks
-                   LEFT JOIN checkpoints ON tasks.id=checkpoints.task WHERE project=? ORDER BY id""",
-                (pid,),
-            )
-            result = [dict(row) for row in tasks]
-            for task in result:
-                task["needs"] = [row[0] for row in app.db.execute(
-                    "SELECT needs FROM dependencies WHERE task=? ORDER BY needs", (task["id"],))]
-                if task["state"] == "NEEDS_REVIEW":
-                    task["rejected"] = app.rejected(task["id"])
-            accepted = app.db.execute(
-                "SELECT version,supervisor,proposal FROM plans WHERE project=? ORDER BY version DESC", (pid,)
-            ).fetchone()
-            supervised = {"plan": {**accepted, "proposal": json.loads(accepted["proposal"])}} if accepted else {}
-            stored = app.project(pid)
-            coding = json.loads(stored["coding"]) if stored["coding"] else None
-            print(json.dumps({**stored, **supervised, "coding": coding, "tasks": result}, indent=2))
+            status = project_status(app, pid)
+            print(json.dumps(status, indent=2))
+            result = status["tasks"]
             if args.command in ("run", "resume") and args.wait_for_quota and any(
                 task["state"] == "BLOCKED" for task in result
             ):

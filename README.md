@@ -29,6 +29,27 @@ and the changed path. No AI, repository tests, shell commands from workers,
 or cloud requests are involved in offline projects. Keep secrets out of inputs. Objectives are
 stored in plaintext and committed to Git.
 
+## Dashboard
+
+```sh
+python3 -m relaymind --repo /path/to/project dashboard --provider-config routes.json
+```
+
+This prints an address. Open it in a browser on the same computer. The page shows:
+
+- **Projects:** the goal, the progress, the order of the tasks, who works on each and who
+  approved it, the accepted commits and the latest events. Buttons run, pause and resume a project.
+- **AI services:** for each route whether it is ready and why not, which data it may see, its reviewed terms, and
+  what is left of its quotas. These count the use in this repository only.
+
+The page updates every two seconds. A run started here waits for quotas by itself and ends when
+the dashboard stops, and the next run continues it. The configuration file is read again for every
+view and run, so changes to it need no restart. Projects are still created with `plan`.
+
+The dashboard listens on `127.0.0.1` only. The address contains a new key at each start, without
+which it answers nothing but the empty page. That keeps out other websites and other users of the
+computer, so do not share the address. `--port` sets another port than 8765.
+
 ## AI supervisor
 
 A zero-cost project planned without `--step` gets its tasks from an AI
@@ -141,7 +162,8 @@ limit from 1 to 8, and `--parallel 1` turns this off. Only projects with `--chec
   on top of the accepted work. That does not count as a wrong answer.
 - A task that stops with `NEEDS_REVIEW` holds up only the tasks that need it. `status` lists
   those needs for each task.
-- `pause` and `status` wait until the tasks that are running have ended.
+- `pause`, `status`, `list` and `events` work at once, also from another terminal. After `pause`, a
+  request that is on its way may finish and its work is kept, but no other request is sent.
 - Each check may use up to 2 GiB of memory. On a small computer, use `--parallel 1`.
 
 ## Zero-cost routing simulation
@@ -372,7 +394,7 @@ repositories and SIGKILL to exercise crash boundaries. These cover process
 termination, not disk loss or power failure.
 
 Future work includes live account qualification, account-wide quota enforcement
-across models and repositories, tasks that run at the same time, automated conflict resolution and the desktop interface. The current
+across models and repositories, and the rest of the desktop interface. The current
 lease serializes local batches and does not support distributed workers or timeout-based takeover.
 
 ## Development with ZCD

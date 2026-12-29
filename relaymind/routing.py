@@ -124,6 +124,20 @@ class Router:
             return "quota_exhausted", max(deadlines), {}
         return None, None, usage
 
+    def usage(self, route):
+        """How much of each quota is taken, and when the first part of it becomes free again."""
+        now = self.clock()
+        report = {}
+        for dimension, quota in route.quotas.items():
+            row = self.db.execute(
+                """SELECT coalesce(sum(used + reserved), 0) AS used, min(settled_at) AS oldest FROM quota_charges
+                   WHERE route=? AND dimension=? AND (settled_at IS NULL OR settled_at>?)""",
+                (route.key, dimension, now - quota.window_seconds)).fetchone()
+            report[dimension] = {
+                "limit": quota.limit, "window_seconds": quota.window_seconds, "used": row["used"],
+                "frees_at": row["oldest"] + quota.window_seconds if row["oldest"] else None}
+        return report
+
     def reserve(self, attempt, admission):
         self.db.executemany(
             """INSERT INTO quota_charges(attempt,route,dimension,reserved_at,reserved)
