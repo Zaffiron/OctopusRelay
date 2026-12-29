@@ -53,7 +53,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan")
     plan.add_argument("goal")
-    plan.add_argument("--step", action="append", default=[])
+    plan.add_argument("--step", action="append", default=[],
+                      help="set the tasks yourself; without steps, an AI supervisor plans a zero-cost project")
     plan.add_argument("--routing", choices=("offline", "zero-cost"), default="offline")
     plan.add_argument("--privacy", choices=CLASSIFICATIONS, default="private")
     for name in ("run", "pause", "resume", "status", "events"):
@@ -83,7 +84,8 @@ def main():
                 print(json.dumps([dict(row) for row in rows], indent=2))
                 return
             if args.command == "plan":
-                pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy)
+                pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy,
+                               supervise=args.routing == "zero-cost" and not args.step)
             else:
                 pid = args.project
                 app.project(pid)
@@ -94,12 +96,16 @@ def main():
             if args.command == "pause":
                 app.pause(pid, True)
             tasks = app.db.execute(
-                """SELECT id,objective,dependency,state,fence,retry_at,revision,evidence FROM tasks
+                """SELECT id,kind,objective,dependency,state,fence,retry_at,revision,evidence FROM tasks
                    LEFT JOIN checkpoints ON tasks.id=checkpoints.task WHERE project=? ORDER BY id""",
                 (pid,),
             )
             result = [dict(row) for row in tasks]
-            print(json.dumps({**app.project(pid), "tasks": result}, indent=2))
+            accepted = app.db.execute(
+                "SELECT version,supervisor,proposal FROM plans WHERE project=? ORDER BY version DESC", (pid,)
+            ).fetchone()
+            supervised = {"plan": {**accepted, "proposal": json.loads(accepted["proposal"])}} if accepted else {}
+            print(json.dumps({**app.project(pid), **supervised, "tasks": result}, indent=2))
             if args.command in ("run", "resume") and args.wait_for_quota and any(
                 task["state"] == "BLOCKED" for task in result
             ):

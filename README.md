@@ -22,25 +22,47 @@ with the same repo option. Pause takes effect between batches. Repeating
 a new project. Inspect results with `git show <revision>` using the reported
 checkpoint hash.
 
-The mock supervisor orders the supplied steps into a dependency chain,
-defaulting to the goal. The mock worker writes each objective plus a newline
+The supplied steps become a dependency chain, defaulting to the goal. The mock worker writes each objective plus a newline
 to a new `relaymind-output/task-<id>.txt`. The controller checks exact bytes
 and the changed path. No AI, repository tests, shell commands from workers,
-or cloud requests are involved. Keep secrets out of inputs. Objectives are
+or cloud requests are involved in offline projects. Keep secrets out of inputs. Objectives are
 stored in plaintext and committed to Git.
+
+## AI supervisor
+
+A zero-cost project planned without `--step` gets its tasks from an AI
+supervisor. `plan` only stores the goal. The next `run` sends the goal to the
+preferred eligible route, under the same privacy, pricing and quota rules as
+any other request, then runs the accepted tasks. Pass `--step` to set the tasks
+yourself and spend no request on planning.
+
+The supervisor returns a JSON proposal with a plan version, tasks, dependencies,
+acceptance criteria, rationale and risks. The controller rejects a proposal with
+missing or extra fields, a wrong version, more than 20 tasks, an objective that
+is over 1024 bytes or not a single line, a credential pattern, or a dependency
+on anything but an earlier task. It then accepts the plan and its tasks in one
+transaction. A supervisor out of quota is replaced by the next eligible route,
+and so is one whose proposal is rejected. After three rejected proposals the
+project stops with `NEEDS_REVIEW`. Rejected text stays in local SQLite. Once a
+plan is accepted, its tasks need no supervisor.
+
+`status` shows the accepted proposal. The controller does not check the
+supervisor's own acceptance criteria yet: workers still return the objective
+as text, and that is what it verifies. Plan revision, escalation and consensus
+belong to Phase 3.
 
 ## Zero-cost routing simulation
 
 In the disposable repository above, create a second project to exercise Phase 2.
 
 ```sh
-python3 -m relaymind --repo "$demo" plan "Routing demo" --routing zero-cost --step "Validate failover"
+python3 -m relaymind --repo "$demo" plan "Routing demo" --routing zero-cost
 python3 -m relaymind --repo "$demo" run 2 --simulate-providers
 python3 -m relaymind --repo "$demo" events 2
 ```
 
-The primary simulator returns a 429 and the backup completes the task from the
-same Git checkpoint. Both adapters run locally. Existing projects and new plans
+The primary simulator returns a 429. The backup plans the project and completes
+its task from the same Git checkpoint. Both adapters run locally. Existing projects and new plans
 default to offline execution. Zero-cost projects require eligible routes on each
 run. The Python controller accepts trusted adapters through its `routes` argument.
 
@@ -122,6 +144,13 @@ Replace them only after verifying the actual route. To configure Groq, use
   zero price caps, collection denied and zero data retention. Verify that the
   reviewed account has paid add-ons disabled. An unexpected model or cost
   response parks the route and discards the output.
+- `"plan_format": "json_schema"` makes the provider enforce the shape of a
+  plan. The default, `json_object`, works with more models. An OpenRouter endpoint
+  must list `response_format`, or `structured_outputs` for `json_schema`, among
+  its supported parameters to act as supervisor.
+- A planning request reserves about 1,300 tokens more than the configured
+  limits, for its longer instructions. Reasoning models spend part of the
+  completion limit on thinking, so 2048 is a safer value for them than 128.
 - Use one entry per provider. Larger priority values are preferred. Set quotas
   conservatively for the account's other usage. Set the prompt token limit to
   a verified upper bound for the allowed input bytes, including the system
@@ -133,8 +162,8 @@ Replace them only after verifying the actual route. To configure Groq, use
   the router and downstream service. Secret objectives are blocked.
 
 The adapters exercise the current Phase 1 text acceptance contract. They ask for
-the objective verbatim plus a newline, then the controller validates the response
-before creating a checkpoint. Cloud tests use mocked HTTP responses.
+the objective verbatim and add the final newline if the model leaves it out. The
+controller validates every byte before creating a checkpoint. Cloud tests use mocked HTTP responses.
 
 ## Recovery
 

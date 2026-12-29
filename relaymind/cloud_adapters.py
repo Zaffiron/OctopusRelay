@@ -10,12 +10,22 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .providers import ProviderError, Result, RouteSafetyError
+from .supervisor import PLAN_MESSAGE, PLAN_SCHEMA
 
 MAX_RESPONSE_BYTES = 1_048_576
 SYSTEM_MESSAGE = (
     "Return the user's message verbatim followed by exactly one newline. "
     "Output the text only, with no markup or explanation."
 )
+RESPONSE_FORMATS = {
+    "json_object": {"type": "json_object"},
+    "json_schema": {"type": "json_schema",
+                    "json_schema": {"name": "plan", "strict": True, "schema": PLAN_SCHEMA}},
+}
+# One token covers at least one byte, so this bounds what planning adds to a reviewed prompt limit.
+PLAN_OVERHEAD = len(PLAN_MESSAGE.encode()) + len(json.dumps(RESPONSE_FORMATS["json_schema"]))
+# OpenRouter's longest limit is one day. A later reset time is not credible.
+MAX_RESET_SECONDS = 2 * 86400
 
 
 class RejectRedirects(HTTPRedirectHandler):
@@ -38,11 +48,15 @@ def retry_after(value, now):
 
 
 class ChatAdapter:
-    def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit):
+    completion_limit_field = "max_completion_tokens"
+
+    def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit,
+                 plan_format="json_object"):
         self._credential = credential
         self._model = model
         self._prompt_token_limit = prompt_token_limit
         self._completion_token_limit = completion_token_limit
+        self._plan_format = plan_format
         self._opener = build_opener(RejectRedirects())
 
     def estimate_usage(self, request):
@@ -50,8 +64,12 @@ class ChatAdapter:
         # context, including the system prompt and chat framing.
         return {
             "requests": 1,
-            "tokens": self._prompt_token_limit + self._completion_token_limit,
+            "tokens": self._prompt_token_limit + self._completion_token_limit
+            + (PLAN_OVERHEAD if request.kind == "plan" else 0),
         }
+
+    def _retry_delay(self, headers, now):
+        return retry_after(headers.get("Retry-After"), now) if headers else None
 
     def _options(self):
         return {}
@@ -68,28 +86,33 @@ class ChatAdapter:
             not 33 <= ord(char) <= 126 for char in credential
         ):
             raise ProviderError(401)
+        planning = request.kind == "plan"
         payload = {
             "model": model,
             "messages": [
-                {"role": "system", "content": SYSTEM_MESSAGE},
+                {"role": "system", "content": PLAN_MESSAGE if planning else SYSTEM_MESSAGE},
                 {"role": "user", "content": request.objective},
             ],
             "stream": False,
-            "max_completion_tokens": self._completion_token_limit,
+            self.completion_limit_field: self._completion_token_limit,
             **self._options(),
         }
+        if planning:
+            payload["response_format"] = RESPONSE_FORMATS[self._plan_format]
         http_request = Request(
             self.url, data=json.dumps(payload).encode(), method="POST",
             headers={"Authorization": f"Bearer {credential}", "Content-Type": "application/json",
-                     "Accept": "application/json"},
+                     "Accept": "application/json",
+                     # Cloudflare, in front of Groq, refuses urllib's default agent with a 403.
+                     "User-Agent": "relaymind/0.1"},
         )
         try:
             with self._opener.open(http_request, timeout=30) as response:
-                delay = retry_after(response.headers.get("Retry-After"), time.time())
+                delay = self._retry_delay(response.headers, time.time())
                 body = response.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as error:
             try:
-                delay = retry_after(error.headers.get("Retry-After"), time.time()) if error.headers else None
+                delay = self._retry_delay(error.headers, time.time())
                 raise ProviderError(error.code, retry_after=delay) from None
             finally:
                 error.close()
@@ -120,6 +143,9 @@ class ChatAdapter:
             content = choice["message"]["content"]
             if not isinstance(content, str):
                 raise ValueError
+            # Chat models usually drop the final newline. Every other byte must still match.
+            if not planning and not content.endswith("\n"):
+                content += "\n"
             output = content.encode()
         except (KeyError, IndexError, TypeError, ValueError):
             raise ProviderError(502) from None
@@ -134,10 +160,22 @@ class GroqAdapter(ChatAdapter):
 
 class OpenRouterAdapter(ChatAdapter):
     url = "https://openrouter.ai/api/v1/chat/completions"
+    # Endpoints list max_tokens as supported, and require_parameters filters on that list.
+    completion_limit_field = "max_tokens"
 
     def __init__(self, *, endpoint, **kwargs):
         super().__init__(**kwargs)
         self._endpoint = endpoint
+
+    def _retry_delay(self, headers, now):
+        delay = super()._retry_delay(headers, now)
+        # Free-model limits report only this header, a Unix time in milliseconds.
+        reset = headers.get("X-RateLimit-Reset") if headers else None
+        if delay is None and reset and reset.isascii() and reset.isdecimal():
+            seconds = int(reset) / 1000 - now
+            if seconds <= MAX_RESET_SECONDS:
+                delay = max(0, seconds)
+        return delay
 
     def _options(self):
         return {

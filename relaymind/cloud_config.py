@@ -40,6 +40,9 @@ def _config_route(entry):
     for value in (context, token_limits["prompt"], token_limits["completion"]):
         if type(value) is not int or not 0 < value <= 2**31 - 1:
             raise ValueError("Invalid request or token limit")
+    plan_format = entry.get("plan_format", "json_object")
+    if plan_format not in ("json_object", "json_schema"):
+        raise ValueError("plan_format must be json_object or json_schema")
     if type(priority) is not int:
         raise ValueError("Invalid route priority")
     quotas = {}
@@ -69,7 +72,7 @@ def _config_route(entry):
     adapter = adapter_type(
         credential=lambda: os.environ.get(credential_name), model=model,
         prompt_token_limit=token_limits["prompt"], completion_token_limit=token_limits["completion"],
-        **options,
+        plan_format=plan_format, **options,
     )
     return Route(
         provider=provider, account=account, model=model, adapter=adapter, quotas=quotas,

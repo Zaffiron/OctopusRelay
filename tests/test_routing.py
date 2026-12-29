@@ -248,11 +248,15 @@ class RoutingTests(unittest.TestCase):
 
         cli("plan", "demo", "--routing", "zero-cost")
         self.assertEqual(cli("run", "1", "--wait-for-quota")["tasks"][0]["state"], "BLOCKED")
-        self.assertEqual(cli("run", "1", "--simulate-providers")["tasks"][0]["state"], "COMMITTED")
+        result = cli("run", "1", "--simulate-providers")
+        self.assertEqual([(t["kind"], t["state"]) for t in result["tasks"]],
+                         [("plan", "ACCEPTED"), ("work", "COMMITTED")])
+        self.assertEqual(result["plan"]["supervisor"], "sim-backup/local/echo")
         with self.app() as app:
             self.assertEqual([tuple(row) for row in app.db.execute(
                 "SELECT provider,status FROM attempts ORDER BY id"
-            )], [("sim-primary/local/echo", "RATE_LIMITED"), ("sim-backup/local/echo", "COMMITTED")])
+            )], [("sim-primary/local/echo", "RATE_LIMITED"), ("sim-backup/local/echo", "ACCEPTED"),
+                ("sim-backup/local/echo", "COMMITTED")])
 
     def test_foreground_wakes_at_earliest_known_reset_and_fails_over(self):
         first = ScriptedAdapter(ProviderError(429, retry_after=30))
