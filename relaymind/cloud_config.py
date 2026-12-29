@@ -1,0 +1,96 @@
+"""Load local account-specific reviews. A configuration file never contains API keys."""
+
+import json
+import math
+import os
+import re
+from pathlib import Path
+
+from .cloud_adapters import GroqAdapter, OpenRouterAdapter
+from .providers import PolicyEvidence, Quota, Route
+
+GROQ_MODEL = re.compile(r"(?!.*compound)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*", re.IGNORECASE)
+OPENROUTER_FREE_MODEL = re.compile(r"(?!openrouter/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
+OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
+
+
+def _config_route(entry):
+    provider = entry["provider"]
+    account = entry["account"]
+    model = entry["model"]
+    pricing = entry["pricing"]
+    privacy = PolicyEvidence(**entry["privacy"])
+    token_limits = entry["token_limits"]
+    context = entry.get("context_bytes", 4096)
+    priority = entry.get("priority", 0)
+    if not isinstance(account, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", account):
+        raise ValueError("Invalid account identifier")
+    if (pricing.get("provider_enforced_free_only") is not True
+            or not isinstance(pricing["reference"], str)
+            or not pricing["reference"].strip()):
+        raise ValueError("Missing review of provider-enforced free-only billing")
+    if not isinstance(privacy.reference, str) or not privacy.reference.strip():
+        raise ValueError("Missing privacy review reference")
+    if any(value is not None and (not isinstance(value, str) or not value.strip())
+           for value in (privacy.subprocessors, privacy.region, privacy.deletion)):
+        raise ValueError("Privacy review details must be nonempty text")
+    for expiry in (pricing["valid_until"], privacy.valid_until):
+        if type(expiry) not in (int, float) or not math.isfinite(expiry) or expiry <= 0:
+            raise ValueError("Reviews require finite Unix expiration timestamps")
+    for value in (context, token_limits["prompt"], token_limits["completion"]):
+        if type(value) is not int or not 0 < value <= 2**31 - 1:
+            raise ValueError("Invalid request or token limit")
+    if type(priority) is not int:
+        raise ValueError("Invalid route priority")
+    quotas = {}
+    for name, quota in entry["quotas"].items():
+        if name not in ("requests", "tokens"):
+            raise ValueError("Chat adapters support request and total token limits")
+        quotas[name] = Quota(**quota)
+    if "requests" not in quotas:
+        raise ValueError("Cloud routes require a reviewed request quota")
+    if any(type(q.limit) is not int or not 0 < q.limit <= 2**31 - 1
+           or type(q.window_seconds) is not int or not 0 < q.window_seconds <= 2**31 - 1
+           for q in quotas.values()):
+        raise ValueError("Invalid quota")
+
+    if provider == "groq" and GROQ_MODEL.fullmatch(model):
+        adapter_type, credential_name = GroqAdapter, "GROQ_API_KEY"
+        options = {}
+    elif provider == "openrouter" and OPENROUTER_FREE_MODEL.fullmatch(model):
+        endpoint = entry["endpoint"]
+        if not OPENROUTER_ENDPOINT.fullmatch(endpoint):
+            raise ValueError("OpenRouter requires a single reviewed downstream provider slug")
+        adapter_type, credential_name = OpenRouterAdapter, "OPENROUTER_API_KEY"
+        options = {"endpoint": endpoint}
+    else:
+        raise ValueError("Unsupported provider or model for zero-cost routing")
+
+    adapter = adapter_type(
+        credential=lambda: os.environ.get(credential_name), model=model,
+        prompt_token_limit=token_limits["prompt"], completion_token_limit=token_limits["completion"],
+        **options,
+    )
+    return Route(
+        provider=provider, account=account, model=model, adapter=adapter, quotas=quotas,
+        review=privacy, free_models=frozenset({model}), pricing_reference=pricing["reference"],
+        free_until=pricing["valid_until"], paid_fallback=False, enabled=bool(os.environ.get(credential_name)),
+        priority=priority, context_bytes=context,
+    )
+
+
+def load_cloud_routes(path):
+    entries = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+        raise ValueError("Provider configuration must be a JSON array of route reviews")
+    routes = []
+    for index, entry in enumerate(entries, 1):
+        try:
+            routes.append(_config_route(entry))
+        except ValueError as error:
+            raise ValueError(f"Invalid provider review at entry {index}. {error}") from None
+        except (KeyError, TypeError, AttributeError, OverflowError):
+            raise ValueError(f"Invalid provider review at entry {index}") from None
+    if len({route.provider for route in routes}) != len(routes):
+        raise ValueError("Configure at most one route per provider")
+    return routes

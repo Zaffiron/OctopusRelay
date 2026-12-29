@@ -1,0 +1,85 @@
+import json
+import sqlite3
+from contextlib import contextmanager
+
+SCHEMA = """
+CREATE TABLE projects(
+    id INTEGER PRIMARY KEY, ref TEXT UNIQUE, goal TEXT NOT NULL, base TEXT NOT NULL,
+    policy TEXT DEFAULT 'offline', paused INTEGER DEFAULT 0
+);
+CREATE TABLE tasks(
+    id INTEGER PRIMARY KEY, project INTEGER REFERENCES projects,
+    objective TEXT NOT NULL, acceptance TEXT NOT NULL,
+    dependency INTEGER REFERENCES tasks, state TEXT DEFAULT 'QUEUED',
+    fence INTEGER DEFAULT 0
+);
+CREATE TABLE attempts(
+    id INTEGER PRIMARY KEY, task INTEGER REFERENCES tasks,
+    provider TEXT DEFAULT 'mock', fence INTEGER, status TEXT,
+    UNIQUE(task, fence)
+);
+CREATE TABLE checkpoints(
+    task INTEGER PRIMARY KEY REFERENCES tasks, base TEXT, revision TEXT,
+    manifest_hash TEXT, evidence TEXT
+);
+CREATE TABLE events(
+    seq INTEGER PRIMARY KEY, project INTEGER REFERENCES projects,
+    type TEXT, payload TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP
+);
+PRAGMA user_version=1;
+"""
+
+
+MIGRATION_2 = """
+ALTER TABLE projects ADD COLUMN privacy TEXT NOT NULL DEFAULT 'private';
+ALTER TABLE tasks ADD COLUMN retry_at REAL;
+CREATE TABLE provider_state(
+    route TEXT PRIMARY KEY, disabled_reason TEXT, cooldown_until REAL,
+    transient_failures INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE quota_charges(
+    attempt INTEGER NOT NULL REFERENCES attempts,
+    route TEXT NOT NULL, dimension TEXT NOT NULL, reserved_at REAL NOT NULL,
+    reserved INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, settled_at REAL,
+    PRIMARY KEY(attempt, dimension)
+);
+CREATE INDEX quota_lookup ON quota_charges(route, dimension, settled_at);
+CREATE INDEX unsettled_usage ON quota_charges(settled_at) WHERE settled_at IS NULL;
+CREATE TABLE provider_drafts(
+    attempt INTEGER PRIMARY KEY REFERENCES attempts, body BLOB NOT NULL
+);
+PRAGMA user_version=2;
+"""
+
+
+def connect(path):
+    db = sqlite3.connect(path, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA synchronous=FULL")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:
+        db.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
+        version = 1
+    if version == 1:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_2 + "COMMIT;")
+    elif version != 2:
+        raise ValueError("Unsupported database version")
+    return db
+
+
+@contextmanager
+def transaction(db):
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def event(db, project, kind, **payload):
+    db.execute("INSERT INTO events(project,type,payload) VALUES(?,?,?)",
+               (project, kind, json.dumps(payload)))
