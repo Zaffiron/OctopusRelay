@@ -1,0 +1,1 @@
+{"kind":"add","t":"2026-12-29T17:35:47.363Z","id":"w-5a5384","title":"find undefined names in Python code","saving":3000,"slow":"The missing HTTPException import was found only by a failing connection","evidence":"PR #2; zcd find 'unresolved name python lint' found no tool that checks this"}
