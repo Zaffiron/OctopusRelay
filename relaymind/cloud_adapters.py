@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .changes import CODE_MESSAGE, CODE_SCHEMA
 from .providers import ProviderError, Result, RouteSafetyError
@@ -62,6 +62,7 @@ def retry_after(value, now):
 
 class ChatAdapter:
     completion_limit_field = "max_completion_tokens"
+    timeouts = {"work": 30, "plan": 30, **TIMEOUT_SECONDS}
 
     def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit,
                  plan_format="json_object"):
@@ -123,7 +124,7 @@ class ChatAdapter:
                      "User-Agent": "relaymind/0.1"},
         )
         try:
-            with self._opener.open(http_request, timeout=TIMEOUT_SECONDS.get(request.kind, 30)) as response:
+            with self._opener.open(http_request, timeout=self.timeouts[request.kind]) as response:
                 delay = self._retry_delay(response.headers, time.time())
                 body = response.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as error:
@@ -231,3 +232,17 @@ class OpenRouterAdapter(ChatAdapter):
                 pass
         # Quarantine unexpected, unparseable or missing cost evidence.
         raise RouteSafetyError()
+
+
+class LocalAdapter(ChatAdapter):
+    """A model server on this computer that speaks the same protocol, such as llama.cpp or Ollama."""
+
+    completion_limit_field = "max_tokens"
+    # Without a graphics card, a long answer takes many minutes.
+    timeouts = dict.fromkeys(("work", "plan", "code", "review"), 1800)
+
+    def __init__(self, *, port, **kwargs):
+        super().__init__(**kwargs)
+        self.url = f"http://127.0.0.1:{port}/v1/chat/completions"
+        # Never through a proxy: that would send the request to another computer.
+        self._opener = build_opener(ProxyHandler({}), RejectRedirects())

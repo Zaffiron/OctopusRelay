@@ -3,11 +3,13 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from email.message import Message
 from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.error import HTTPError
 
 from relaymind.__main__ import main
@@ -176,6 +178,44 @@ class CloudAdapterTests(unittest.TestCase):
                 self.assertEqual([m["content"] for m in payload["messages"]], [message, "task\n\nrepository"])
                 self.assertEqual(payload["response_format"]["json_schema"]["schema"], schema)
                 self.assertEqual(send.call_args.kwargs["timeout"], 180)
+
+    def local(self, **changes):
+        return {**route_review("groq"), "provider": "local", "model": "coder:7b", "port": 8080, **changes}
+
+    def test_local_model_is_reached_directly_and_without_a_key(self):
+        seen = []
+
+        class Server(BaseHTTPRequestHandler):
+            def do_POST(handler):
+                body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+                seen.append((handler.path, handler.headers["Authorization"], body))
+                reply = self.complete(body["model"], content="{}").read()
+                handler.send_response(200)
+                handler.end_headers()
+                handler.wfile.write(reply)
+
+            def log_message(handler, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Server)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        # A proxy that does not exist: the request only arrives if it is not used.
+        with patch.dict(os.environ, {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}):
+            os.environ.pop("GROQ_API_KEY")
+            route, = self.routes(self.local(port=server.server_port))
+            self.assertTrue(route.enabled)
+            result = route.adapter.invoke(route.model, Request("task", "public", "code"))
+        self.assertEqual(result.output, b"{}")
+        (path, key, body), = seen
+        self.assertEqual((path, key, body["max_tokens"]), ("/v1/chat/completions", "Bearer none", 128))
+
+    def test_local_configuration_is_strict(self):
+        for changes in ({"port": "8080"}, {"port": 0}, {"port": True}, {"port": None},
+                        {"model": "big:120b-cloud"}, {"model": "http://example.org"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.routes(self.local(**changes))
 
     def test_two_groq_models_but_one_openrouter_model(self):
         self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)
