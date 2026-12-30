@@ -6,7 +6,8 @@ import os
 import re
 from pathlib import Path
 
-from .cloud_adapters import GeminiAdapter, GroqAdapter, LocalAdapter, OpenRouterAdapter, RequestyAdapter, VaayaAdapter, ZaiAdapter
+from .cloud_adapters import (GeminiAdapter, GroqAdapter, KiloAdapter, LocalAdapter, MunitoAdapter, OpenRouterAdapter, RequestyAdapter,
+                             VaayaAdapter, ZaiAdapter, ZroAdapter)
 from .providers import PolicyEvidence, Quota, Route
 
 GROQ_MODEL = re.compile(r"(?!.*compound)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*", re.IGNORECASE)
@@ -18,6 +19,11 @@ GEMINI_FREE_MODELS = {"gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", 
                       "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"}
 # The only text models that Z.ai lists as free. It has no suffix for them either, and does not report a cost.
 ZAI_FREE_MODELS = {"glm-4.7-flash", "glm-4.5-flash"}
+# Munito's others are about to become other names for this one, or have no free use.
+MUNITO_FREE_MODELS = {"deepseek-ai/deepseek-v4.1-flash-1214"}
+# Nvidia allows its free models there for trials only.
+KILO_FREE_MODEL = re.compile(r"(?!(?:nvidia|openrouter|kilo-auto)/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
+ZRO_FREE_MODELS = {"deepseek-v4.1-flash"}
 VAAYA_FREE_MODEL = re.compile(r"(?!vaaya/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
 # Ollama passes models with "cloud" in their tag on to its own servers, so those are not local.
 LOCAL_MODEL = re.compile(r"(?!.*cloud)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[a-z0-9_.-]+)?", re.IGNORECASE)
@@ -27,9 +33,11 @@ OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
 # The names under which API keys are kept. Models on this computer need none.
 KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY",
              "requesty": "REQUESTY_API_KEY", "vaaya": "VAAYA_API_KEY",
-             "zai": "ZAI_API_KEY", "gemini": "GEMINI_API_KEY"}
+             "zai": "ZAI_API_KEY", "gemini": "GEMINI_API_KEY",
+             "munito": "MUNITO_API_KEY", "kilo": "KILO_API_KEY", "zro": "ZRO_API_KEY"}
 # These count the free requests of all models of an account together, or do not say how they count.
-SHARED_LIMIT = {"openrouter": "OpenRouter", "requesty": "Requesty", "vaaya": "Vaaya", "zai": "Z.ai"}
+SHARED_LIMIT = {"openrouter": "OpenRouter", "requesty": "Requesty", "vaaya": "Vaaya", "zai": "Z.ai",
+                "kilo": "Kilo", "zro": "Zro"}
 
 
 def _config_route(entry, key):
@@ -101,6 +109,15 @@ def _config_route(entry, key):
         options = {}
     elif provider == "zai" and model in ZAI_FREE_MODELS:
         adapter_type = ZaiAdapter
+        options = {}
+    elif provider == "munito" and model in MUNITO_FREE_MODELS:
+        adapter_type = MunitoAdapter
+        options = {}
+    elif provider == "kilo" and KILO_FREE_MODEL.fullmatch(model):
+        adapter_type = KiloAdapter
+        options = {}
+    elif provider == "zro" and model in ZRO_FREE_MODELS:
+        adapter_type = ZroAdapter
         options = {}
     elif provider == "local" and LOCAL_MODEL.fullmatch(model):
         port = entry["port"]

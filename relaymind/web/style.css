@@ -134,7 +134,8 @@ dialog:has(.changes) { width: min(64rem, calc(100vw - 2rem)); }
 #providers > .wide { grid-column: 1 / -1; }
 .provider { display: grid; gap: .75rem; align-content: start; padding: 1rem 1.25rem; border: 1px solid var(--line);
   border-radius: .5rem; background: var(--panel); }
-.provider h2 { margin: 0; overflow-wrap: anywhere; }
+#providers > h2 { margin: .75rem 0 0; }
+.provider h3 { margin: 0; overflow-wrap: anywhere; }
 .provider > .state { text-align: left; }
 .provider dl { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .375rem .75rem; font-size: .875rem; }
 .provider dt { color: var(--quiet); }

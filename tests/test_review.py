@@ -86,6 +86,21 @@ class ReviewTests(CodingCase):
         self.assertIn("+    return n * 2", context)
         self.assertIn(" import os\n", context)
 
+    def test_a_service_that_was_overloaded_for_a_moment_can_review_later(self):
+        def write():
+            self.now += 60  # Longer than the break of the other one.
+            return FIX
+
+        first, second = CodeWorker(ProviderError(503), APPROVE), CodeWorker(write)
+        with self.app(*self.pair(first, second)) as app:
+            pid = self.start(app)
+            app.run(pid)
+            self.assertEqual(self.rows(app, "SELECT state FROM tasks"), [("RETRY_WAIT",)])  # And not BLOCKED, for ever.
+            self.assertLessEqual(app.retry_at(pid), self.now)
+            app.run(pid)
+            self.assertEqual(self.head(app, pid), FIXED)
+        self.assertEqual([request.kind for request in first.requests], ["code", "review"])
+
     def test_rejection_goes_back_to_the_writer(self):
         writer, reviewer = CodeWorker(FIX, OTHER_FIX), CodeWorker(REJECT, APPROVE)
         with self.app(*self.pair(writer, reviewer)) as app:

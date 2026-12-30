@@ -40,7 +40,7 @@ function build(part, data, make) {
   const target = $(part), open = new Set([...target.querySelectorAll("details[open]")].map(d => d.dataset.key));
   const focus = target.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   const scroll = target.querySelector(".log")?.scrollTop;
-  target.replaceChildren(...make(data).flat().filter(Boolean));
+  target.replaceChildren(...make(data).flat(Infinity).filter(Boolean));
   for (const details of target.querySelectorAll("details")) details.open = open.has(details.dataset.key);
   if (focus) [...target.querySelectorAll("[data-key]")].find(node => node.dataset.key === focus)?.focus();
   if (scroll) target.querySelector(".log")?.scrollTo(0, scroll);
@@ -387,6 +387,19 @@ function projectButtons({ projects }) {
   });
 }
 
+/** The free services by the most that their terms allow them to see: id, name, where to get a key, and what to know first. */
+const TIERS = [
+  { level: "private", name: "Private", about: "They promise not to sell your data and not to train on it. They can work on public projects too.", services: [
+    ["groq", "Groq", "https://console.groq.com/keys"], ["openrouter", "OpenRouter", "https://openrouter.ai/settings/keys"],
+    ["requesty", "Requesty", "https://app.requesty.ai/sign-up"], ["vaaya", "Vaaya", "https://vaaya.ai/free-llm-api/key", "needs a GitHub account that is 90 days old"],
+    ["munito", "Munito", "https://console.munito.ai/keys", "in Europe, needs a phone number"],
+    ["local", "A model on this computer", "", "nothing leaves it"]] },
+  { level: "public", name: "Public, never sold", about: "They promise not to sell your data, but may train on it.", services: [
+    ["gemini", "Google Gemini", "https://aistudio.google.com/api-keys"]] },
+  { level: "open", name: "Public, may be sold", about: "They do not promise that they never sell what they get.", services: [
+    ["zai", "Z.ai", "https://z.ai/manage-apikey/apikey-list"], ["kilo", "Kilo", "https://app.kilo.ai/profile"], ["zro", "Zro", "https://zro.moonmath.ai"]] },
+];
+
 function quotaRow(name, quota) {
   const hours = quota.window_seconds / 3600;
   const span = hours >= 24 && hours % 24 === 0 ? (hours === 24 ? "day" : `${hours / 24} days`)
@@ -420,7 +433,7 @@ function providerCard(route) {
   if (server?.state === "starting") [tone, label] = ["busy", "Loading the model. This can take a minute"];
   const change = (path, body) => event => act(event.currentTarget, path, body);
   return el("section", { className: "provider" },
-    el("div", {}, el("h2", {}, route.model), el("small", {}, `${route.provider}, account ${route.account}`)),
+    el("div", {}, el("h3", {}, route.model), el("small", {}, `${route.provider}, account ${route.account}`)),
     el("p", { className: `state ${tone}` }, label),
     el("dl", {},
       Object.entries(route.quotas).map(([name, quota]) => quotaRow(name, quota)),
@@ -460,9 +473,16 @@ const coderOffer = providers => {
       // It writes first, because it has no quota. The others review.
       onclick: () => editService({ provider: "local", priority: 20, ...model }) }, `Add ${name}`)));
 };
+/** The services under the most private kind of data that each one is approved for. */
+const byTier = providers => {
+  const approved = route => route.entry?.privacy.approved_classification ?? route.accepts.at(-1) ?? (route.privacy?.no_sale ? "public" : "open");
+  const tier = route => ["open", "public"].includes(approved(route)) ? approved(route) : "private";
+  return TIERS.map(({ level, name }) => [name, providers.filter(route => tier(route) === level)]).filter(([, routes]) => routes.length)
+    .map(([name, routes]) => [el("h2", { className: "wide" }, name), routes.map(providerCard)]);
+};
 const providerPage = ({ providers, comparison, record }) => providers.length ? [coderOffer(providers), addButton(),
   el("p", { className: "wide quiet" }, "Quotas are the limits in your configuration, minus what this repository used. "
-    + "Use elsewhere is not counted."), ...providers.map(providerCard), comparePage(providers, comparison, record),
+    + "Use elsewhere is not counted."), byTier(providers), comparePage(providers, comparison, record),
 ] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), coderOffer(providers), addButton()];
 
 const RESULTS = { right_verdict: "judged correctly", missed_fault: "missed the fault", false_alarm: "saw a fault where there is none",
@@ -553,7 +573,9 @@ function ask({ title, text, fields, button, send }) {
     const { name, label, type = "text", value, help, options, ...rest } = field;
     const attributes = Object.fromEntries(["required", "placeholder", "min", "max", "autocomplete"].filter(a => a in rest).map(a => [a, rest[a]]));
     const input = type === "select"
-      ? el("select", { name }, options.map(([id, text]) => el("option", { value: id, selected: id === value }, text)))
+      ? el("select", { name }, options.map(function option([id, text]) {
+        return Array.isArray(text) ? el("optgroup", { label: id }, text.map(option)) : el("option", { value: id, selected: id === value }, text);
+      }))
       : el(type === "textarea" ? "textarea" : "input", { name, ...(type === "textarea" ? {} : { type }), ...attributes,
         ...(type === "checkbox" ? { checked: value === true } : { value: value ?? "" }) });
     if (type === "choices") {
@@ -700,16 +722,21 @@ function newProject() {
 // Under Groq's enforced format this model left out required fields in 5 of 6 code exercises. See the README.
 const LOOSE_FORMAT = /gpt-oss-120b/;
 // These name JSON answers for their free models, and do not say that they enforce the exact form for them.
-const LOOSE_SERVICES = ["requesty", "vaaya", "zai"];
+const LOOSE_SERVICES = ["requesty", "vaaya", "zai", "kilo", "zro"];
 // These do not promise that they never sell data, so they get only projects that the person opened to such services.
-const MAY_SELL = ["zai"];
+const MAY_SELL = TIERS.find(tier => tier.level === "open").services.map(([id]) => id);
 /** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
 const ROOM = { requests: 20, tokens: 150000, context: 20000, prompt: 6000, completion: 10000 };
 const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 },
   // Thinking counts as part of the answer here too. Reports name 5 free requests a minute.
   gemini: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 60000 },
   // Here as well. It may be 128,000 tokens long.
-  zai: { tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 } };
+  zai: { tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },
+  // It promises free accounts 2.5 requests a minute and a million tokens a day.
+  munito: { requests: 2, tokens: 900000, context: 40000, prompt: 14000, completion: 8000 },
+  // These two publish no numbers for their free use.
+  kilo: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },
+  zro: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 } };
 /** Groq's free plan lets Qwen write 1,000 tokens a minute, so an answer may not be longer. That is enough for a review. */
 const ONLY_REVIEWS = v => v.provider === "groq" && /^qwen\//.test(v.model.trim());
 const REVIEWER = { ...ROOM, completion: 1000 };
@@ -723,14 +750,18 @@ function editService(entry, replaces) {
   const personal = v => cloud(v) && !isOpen(v) && v.data !== "public";
   ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew && entry
     ? "The rest is filled in from the settings of your coder. Confirm the box below, then choose Add." : isNew
-    ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add openai/gpt-oss-120b and openai/gpt-oss-20b. To review them, add qwen/qwen3.8-27b with the same key. It is of another maker. More free services are ",
-      link("https://app.requesty.ai/sign-up", "Requesty"), ", ", link("https://vaaya.ai/free-llm-api/key", "Vaaya"), " and, for public projects, ", link("https://aistudio.google.com/api-keys", "Google Gemini"), ". All are free without a card. For public projects that may even be sold there is also ", link("https://z.ai/manage-apikey/apikey-list", "Z.ai"), ".") : undefined,
+    ? el("div", { className: "field" }, el("p", {}, "Groq is a good start: add openai/gpt-oss-120b and openai/gpt-oss-20b. To review them, add qwen/qwen3.8-27b with the same key. "
+      + "It is of another maker. These services are free without a card. Get a key from:"),
+      TIERS.map(({ name, about, services }) => el("p", {}, el("b", {}, `${name}. `), `${about} `,
+        services.map(([, title, address, note], at) => [at ? ", " : "", address ? link(address, title) : title, note && ` (${note})`]), "."))) : undefined,
   fields: [
     { name: "provider", label: "Service", type: "select", value: old.provider ?? "groq",
-      options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["requesty", "Requesty"], ["vaaya", "Vaaya"], ["gemini", "Google Gemini"], ["zai", "Z.ai (may sell data)"], ["local", "A model on this computer"]] },
+      options: TIERS.map(({ name, services }) => [name, services.map(([id, title]) => [id, title])]) },
     { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b",
-      "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free", "gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "glm-4.7-flash"],
-      help: "The exact name that the service uses. On OpenRouter and Vaaya it has to end in :free. On Requesty only google/gemma-4-31b-it is accepted, and on Z.ai only glm-4.7-flash and glm-4.5-flash." },
+      "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free", "gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "deepseek-ai/deepseek-v4.1-flash-1214",
+      "glm-4.7-flash", "prime-intellect/intellect-4:free", "deepseek-v4.1-flash"],
+      help: "The exact name that the service uses. On OpenRouter, Vaaya and Kilo it has to end in :free. Accepted are only google/gemma-4-31b-it on Requesty, deepseek-ai/deepseek-v4.1-flash-1214 on Munito, "
+        + "deepseek-v4.1-flash on Zro, and glm-4.7-flash and glm-4.5-flash on Z.ai." },
     { name: "endpoint", label: "OpenRouter provider", value: old.endpoint, required: true, show: v => v.provider === "openrouter",
       help: "The provider behind the model whose terms you checked, such as name/fp8." },
     { name: "port", label: "Port of the model server", type: "number", min: 1, max: 65535, value: old.port ?? 8080, required: true,

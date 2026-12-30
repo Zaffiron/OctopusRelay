@@ -80,6 +80,8 @@ class Router:
                     reason = "cooldown"
                 elif route.key in excluded:
                     reason = "attempted_this_run"
+                    if state:  # It was only overloaded or busy, and that break is over: a new run may ask it again.
+                        deadline = now
                 elif self.db.execute("SELECT 1 FROM quota_charges WHERE route=? AND settled_at IS NULL",
                                      (route.key,)).fetchone():
                     # One request at a time for each route. That also keeps the quota sums exact.
