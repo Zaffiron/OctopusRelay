@@ -703,9 +703,11 @@ const LOOSE_SERVICES = ["requesty", "vaaya", "zai"];
 // These do not promise that they never sell data, so they get only projects that the person opened to such services.
 const MAY_SELL = ["zai"];
 /** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
-const ROOM = { tokens: 150000, context: 12000, prompt: 3500, completion: 6000 };
+const ROOM = { requests: 20, tokens: 150000, context: 12000, prompt: 3500, completion: 6000 };
 const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 },
-  // Thinking counts as part of the answer here too. It may be 128,000 tokens long.
+  // Thinking counts as part of the answer here too. Reports name 5 free requests a minute.
+  gemini: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },
+  // Here as well. It may be 128,000 tokens long.
   zai: { tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 } };
 /** Groq's free plan lets Qwen write 1,000 tokens a minute, so an answer may not be longer. That is enough for a review. */
 const ONLY_REVIEWS = v => v.provider === "groq" && /^qwen\//.test(v.model.trim());
@@ -721,12 +723,12 @@ function editService(entry, replaces) {
   ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew && entry
     ? "The rest is filled in from the settings of your coder. Confirm the box below, then choose Add." : isNew
     ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add openai/gpt-oss-120b and openai/gpt-oss-20b. To review them, add qwen/qwen3.8-27b with the same key. It is of another maker. More free services are ",
-      link("https://app.requesty.ai/sign-up", "Requesty"), " and ", link("https://vaaya.ai/free-llm-api/key", "Vaaya"), ". All are free without a card. For public projects that may even be sold there is also ", link("https://z.ai/manage-apikey/apikey-list", "Z.ai"), ".") : undefined,
+      link("https://app.requesty.ai/sign-up", "Requesty"), ", ", link("https://vaaya.ai/free-llm-api/key", "Vaaya"), " and, for public projects, ", link("https://aistudio.google.com/api-keys", "Google Gemini"), ". All are free without a card. For public projects that may even be sold there is also ", link("https://z.ai/manage-apikey/apikey-list", "Z.ai"), ".") : undefined,
   fields: [
     { name: "provider", label: "Service", type: "select", value: old.provider ?? "groq",
-      options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["requesty", "Requesty"], ["vaaya", "Vaaya"], ["zai", "Z.ai (may sell data)"], ["local", "A model on this computer"]] },
+      options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["requesty", "Requesty"], ["vaaya", "Vaaya"], ["gemini", "Google Gemini"], ["zai", "Z.ai (may sell data)"], ["local", "A model on this computer"]] },
     { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b",
-      "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free", "glm-4.7-flash"],
+      "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free", "gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "glm-4.7-flash"],
       help: "The exact name that the service uses. On OpenRouter and Vaaya it has to end in :free. On Requesty only google/gemma-4-31b-it is accepted, and on Z.ai only glm-4.7-flash and glm-4.5-flash." },
     { name: "endpoint", label: "OpenRouter provider", value: old.endpoint, required: true, show: v => v.provider === "openrouter",
       help: "The provider behind the model whose terms you checked, such as name/fp8." },
@@ -738,7 +740,7 @@ function editService(entry, replaces) {
       required: isNew, show: cloud, help: "Buy no credit there, and on Vaaya leave \"Keep going on credit\" off."
         + (isNew ? "" : ` Tick this and the next box to extend the review by ${REVIEW_DAYS} days.`) },
     { name: "terms", label: "I read the service's terms today: it does not sell my data and allows use by programs", type: "checkbox",
-      required: isNew, show: v => cloud(v) && !isOpen(v), help: "Requesty keeps requests for up to 30 days unless you switch off logging for the key." },
+      required: isNew, show: v => cloud(v) && !isOpen(v), help: "Requesty keeps requests for up to 30 days unless you switch off logging for the key. Google Gemini trains on free requests outside Europe, and people may read them." },
     { name: "open_terms", label: "I read the service's terms today: it allows use by programs, and I accept that it may sell what it gets", type: "checkbox",
       required: isNew, show: isOpen, help: "It is used only for projects that you made public also for services that may sell data." },
     { name: "stays", label: "This model runs on this computer, and its server does not pass requests on", type: "checkbox",
@@ -758,9 +760,9 @@ function editService(entry, replaces) {
       help: "For a model that judges well, but may only give short answers." },
     { name: "account", label: "Name of the account", value: old.account ?? "main", required: true, advanced: true,
       help: "Any short name without spaces. Use the same one for every model of a service." },
-    { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit ?? 20, required: true, advanced: true, show: cloud },
+    { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit, advanced: true, show: cloud },
     { name: "tokens", label: "Tokens per day", type: "number", min: 1, value: quotas.tokens?.limit, advanced: true, show: cloud,
-      help: "Stay below the limits that your account shows. Leave this and the next numbers empty to use what fits the service." },
+      help: "Stay below the limits that your account shows. Leave these numbers empty to use what fits the service." },
     { name: "format", label: "Form of its answers", type: "select", value: isNew ? "" : old.plan_format ?? "json_object", advanced: true,
       options: [...(isNew ? [["", "Choose for me"]] : []), ["json_schema", "Enforced by the service"], ["json_object", "Only asked for"]],
       help: "If many answers are not in the required format, try the other one." },
@@ -773,7 +775,7 @@ function editService(entry, replaces) {
     const review = (part, text) => renewed ? { reference: text, valid_until: until }
       : { reference: old[part].reference, valid_until: old[part].valid_until };
     const onlyReviews = v.work ? v.work === "reviews" : ONLY_REVIEWS(v);
-    const room = name => v[name] || (ONLY_REVIEWS(v) ? REVIEWER : ROOMS[v.provider] ?? ROOM)[name];  // An empty number is NaN.
+    const room = name => v[name] || { ...(ONLY_REVIEWS(v) ? REVIEWER : ROOM), ...ROOMS[v.provider] }[name];  // An empty number is NaN.
     const window = (name, seconds) => quotas[name]?.window_seconds ?? seconds;
     return api("services", { replaces, key: v.key || undefined, entry: {
       provider: v.provider, account: v.account, model: v.model.trim(), priority: v.priority,
@@ -783,7 +785,7 @@ function editService(entry, replaces) {
       context_bytes: room("context"), token_limits: { prompt: room("prompt"), completion: room("completion") },
       // Nobody limits a model on this computer. The router wants a number of requests all the same.
       quotas: !cloud(v) ? (old.provider === "local" && old.quotas) || { requests: { limit: 1000, window_seconds: 60 } }
-        : { requests: { limit: v.requests, window_seconds: window("requests", 60) }, tokens: { limit: room("tokens"), window_seconds: window("tokens", DAY) } },
+        : { requests: { limit: room("requests"), window_seconds: window("requests", 60) }, tokens: { limit: room("tokens"), window_seconds: window("tokens", DAY) } },
       pricing: { ...review("pricing", cloud(v) ? `Free plan confirmed by the owner on ${today()}` : "Runs on this computer"), provider_enforced_free_only: true },
       privacy: { no_sale: !isOpen(v), automation_allowed: true,
         ...review("privacy", cloud(v) ? `Terms read by the owner on ${today()}` : "Runs on this computer"),

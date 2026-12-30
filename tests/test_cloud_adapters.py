@@ -26,7 +26,7 @@ from relaymind.supervisor import PLAN_SCHEMA
 def route_review(provider):
     entry = {
         "provider": provider, "account": "reviewed-test-account",
-        "model": {"groq": "example-groq", "requesty": "google/gemma-4-31b-it", "zai": "glm-4.7-flash"}.get(provider, "example/text:free"),
+        "model": {"groq": "example-groq", "requesty": "google/gemma-4-31b-it", "zai": "glm-4.7-flash", "gemini": "gemini-helium"}.get(provider, "example/text:free"),
         "pricing": {"reference": "test pricing evidence", "valid_until": 4_000_000_000,
                     "provider_enforced_free_only": True},
         "privacy": {"reference": "test privacy review", "valid_until": 4_000_000_000,
@@ -57,7 +57,7 @@ class CloudAdapterTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
                         "commit", "--allow-empty", "-qm", "base"], cwd=self.repo, check=True)
         credentials = patch.dict(os.environ, {"GROQ_API_KEY": "test-groq", "OPENROUTER_API_KEY": "test-or",
-                                              "REQUESTY_API_KEY": "test-rq", "VAAYA_API_KEY": "test-va", "ZAI_API_KEY": "test-zai"})
+                                              "REQUESTY_API_KEY": "test-rq", "VAAYA_API_KEY": "test-va", "ZAI_API_KEY": "test-zai", "GEMINI_API_KEY": "test-gem"})
         credentials.start()
         self.addCleanup(credentials.stop)
         self.groq = route_review("groq")
@@ -323,6 +323,28 @@ class CloudAdapterTests(unittest.TestCase):
             self.assertEqual((payload.get("reasoning_effort"), payload.get("reasoning_format")), expected)
         with self.assertRaisesRegex(ValueError, "only_reviews"):
             self.routes({**self.groq, "only_reviews": "yes"})
+
+    def test_gemini(self):
+        entry = route_review("gemini")
+        route, _ = self.routes(entry, {**entry, "model": "gemini-3.5-flash-lite"})  # Google limits each model by itself.
+        for name in ("gemini-helium", "models/gemini-helium"):
+            with patch("urllib.request.OpenerDirector.open", return_value=self.complete(name, content="{}")) as send:
+                self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", "code")).output, b"{}")
+        sent = send.call_args.args[0]
+        payload = json.loads(sent.data)
+        self.assertEqual((sent.full_url, sent.get_header("Authorization")),
+                         ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "Bearer test-gem"))
+        self.assertEqual((payload["model"], payload["max_tokens"]), ("gemini-helium", 128))
+        with patch("urllib.request.OpenerDirector.open", return_value=self.complete("gemini-4-carbon", content="{}")), \
+                self.assertRaises(RouteSafetyError):
+            route.adapter.invoke(route.model, Request("task", "public", "code"))
+        error = HTTPError(route.adapter.url, 429, "", Message(), io.BytesIO(b"[]"))
+        with patch("urllib.request.OpenerDirector.open", side_effect=error), self.assertRaises(ProviderError) as caught:
+            route.adapter.invoke(route.model, Request("task", "public", "code"))
+        self.assertEqual(caught.exception.retry_after, 600)
+        for model in ("gemini-4-carbon", "gemini-4-neon", "gemini-3.1-pro-preview", "gemini-flash-latest"):
+            with self.subTest(model), self.assertRaisesRegex(ValueError, "Unsupported"):
+                self.routes({**entry, "model": model})
 
     def test_zai(self):
         entry = route_review("zai")
