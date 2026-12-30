@@ -404,8 +404,8 @@ downstream provider or endpoint slug. The operator verifies availability,
 provider-enforced free-only billing, quotas, allowed automation and applicable
 privacy terms, and records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
-bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY` and `ZAI_API_KEY`, scoped to
-`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai` and `api.z.ai` respectively.
+bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY`, `GEMINI_API_KEY` and `ZAI_API_KEY`, scoped to
+`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `generativelanguage.googleapis.com` and `api.z.ai` respectively.
 
 The following example deliberately uses placeholders and expired reviews.
 Replace them only after verifying the actual route. To configure Groq, use
@@ -466,6 +466,14 @@ Replace them only after verifying the actual route. To configure Groq, use
   requests a minute for all models together, no sale of data and no training. DeepInfra runs the models and does not keep
   requests. Vaaya keeps the first 200 characters of your text without contact details and keys. It promises no uptime.
   Buy no credit there and leave "Keep going on credit" off. An answer that does not say how many free tokens are left parks the route.
+- [Google Gemini](https://aistudio.google.com/docs/pricing) needs a Google account and no billing. Accepted are only the text models that its price list
+  calls free of charge, such as `gemini-helium`, `gemini-4-hydrogen` and `gemini-3.5-flash-lite`. Terms read on 2026-12-30:
+  [Google does not sell personal information](https://policies.google.com/privacy). It [uses free requests to improve its products, and people may read
+  them](https://aistudio.google.com/docs/terms), except in the European Economic Area, Switzerland and the United Kingdom. So approve it for public projects
+  only. You have to be 18, and use it as a developer and not as a consumer. Never link billing to its project: from then on, requests
+  cost money, and Google reports no cost that Relay could check. Google shows your limits only [in your account](https://aistudio.google.com/rate-limit), and they
+  can be as low as 20 requests a day for one model. Each model has its own, so you can add several. When it refuses, Relay asks again after 10 minutes unless told
+  a time. Some projects must first be verified with a phone. Until then Google refuses the key. It was not tried live, because no key exists.
 - [Z.ai](https://docs.z.ai/guides/overview/pricing) is for `open` projects only. Accepted are `glm-4.7-flash` and `glm-4.5-flash`, the text models that
   its price list calls free. Terms read on 2026-12-30: it does not train on API requests, except to prevent abuse, keep the service safe or handle
   feedback. It does not promise not to sell data. It publishes no limits for the free models and reports no cost, so put no credit
