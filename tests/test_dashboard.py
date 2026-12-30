@@ -311,12 +311,14 @@ class AppTests(DashboardCase):
                               .replace("no closing ", ""))
         self.assertEqual(self.ask("POST", "/api/folders/0/projects", form), {"project": 1})
         self.ask("POST", "/api/folders/0/projects", {**form, "steps": "one\n\n two \n", "allowed": "src\ndocs", "review": False,
-                                                     "edit_tests": True, "stuck": "ask"})
+                                                     "edit_tests": True, "stuck": "ask", "consensus": True})
+        self.ask("POST", "/api/folders/0/projects", {**form, "consensus": True})
+        self.assertEqual([self.project(number)["coding"]["consensus"] for number in (2, 3)], [False, True])
         first, second = self.project(1), self.project(2)
         self.assertEqual((first["goal"], first["policy"], first["privacy"]), ("Add codes", "zero-cost", "public"))
         self.assertEqual([task["kind"] for task in first["tasks"]], ["plan"])
         self.assertEqual(first["coding"], {"check": ["python3", "-m", "unittest", "-k", "a b"], "read_only": [],
-                                           "allowed": [], "edit_tests": False, "review": True, "stuck": "switch"})
+                                           "allowed": [], "edit_tests": False, "review": True, "stuck": "switch", "consensus": False})
         self.assertEqual([task["objective"] for task in second["tasks"]], ["one", "two"])
         self.assertEqual(second["coding"]["stuck"], "ask")
         self.ask("POST", "/api/folders/0/projects", {**form, "stuck": "maybe"}, status=400)

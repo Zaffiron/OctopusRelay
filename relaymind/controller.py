@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 
 from . import benchmark, sandbox
 from .changes import MAX_REJECTED_CHANGES, STUCK_AFTER, ChangeError, apply_changes, parse_answer
-from .context import Context, looks_secret
+from .context import Context, looks_secret, without_secrets
 from .manual import CHAT, PERSON, answer_in, chat_route, prompt
 from .parallel import Traffic, run_all
 from .providers import CLASSIFICATIONS, CREDENTIAL_MARKER, ProviderError, Request
@@ -17,7 +17,8 @@ from .repository import Repository
 from .review import MAX_INVALID_REVIEWS, ReviewError, as_feedback, model_name, parse_review, review_rules
 from .routing import Router
 from .store import connect, event, is_current, transaction
-from .supervisor import MAX_REJECTED_PROPOSALS, ProposalError, needs, parse_proposal
+from .supervisor import (MAX_INVALID_DECISIONS, MAX_PROPOSALS, MAX_REJECTED_PROPOSALS, ProposalError, as_material,
+                         needs, parse_proposal)
 
 
 # Enough of a check's output to show with its commit. The checks table keeps all that came back.
@@ -48,6 +49,7 @@ class Coding:
     edit_tests: bool = False  # Whether tests and test settings from before the project may change.
     review: bool = False  # Whether a different model must approve a change that passed the check.
     stuck: str = "switch"  # After STUCK_AFTER wrong changes: "switch" to another model, or "ask" the person.
+    consensus: bool = False  # Whether several models propose a plan before one decides.
 
     @property
     def tries(self):
@@ -715,40 +717,133 @@ class Controller:
             self.transition(task, "PREPARED", update_attempt=False, revision=candidate["revision"])
 
     def supervise(self, task, project, coding):
-        context = None
         if coding:
             self._require_reviewer(coding)
+        excluded = set()
+        if coding and coding.consensus:
+            self._consult(task, project, coding, excluded)
+            return
+        while answer := self.dispatch(task, self._plan_request(task, project, coding), excluded):
+            route, attempt, output = answer
+            proposal = self._read_proposal(task, route, attempt, output, excluded)
+            if proposal:
+                self._accept_proposal(task, coding, route.key, proposal, attempt)
+            if task["state"] in ("ACCEPTED", "NEEDS_REVIEW"):
+                return
+
+    def _plan_request(self, task, project, coding, material=()):
+        context = None
+        if coding:
             context = Context(self.repo, self.repo.files(project["base"]), goal=project["goal"],
                               task=project["goal"], check=shlex.join(coding.check), rules=[
-                                  *CODE_PLAN_RULES, *coding.rules(), *([HINT + task["hint"]] if task["hint"] else [])])
+                                  *CODE_PLAN_RULES, *coding.rules(), *([HINT + task["hint"]] if task["hint"] else []),
+                                  *material])
 
         def request_for(route):
             room = route.context_bytes - len(task["objective"].encode()) - 2
             return Request(task["objective"], project["privacy"], "plan", context.text(room) if context else "")
+        return request_for
 
-        excluded = set()
-        while answer := self.dispatch(task, request_for, excluded):
-            route, attempt, output = answer
-            try:
-                proposal = parse_proposal(output, version=1)
-            except ProposalError as error:
-                excluded.add(route.key)
-                with transaction(self.db):
-                    self._keep_draft(attempt, output)
-                    self._reject(task, route, attempt, limit=MAX_REJECTED_PROPOSALS,
-                                 status="INVALID_PROPOSAL", reason=str(error))
-                if task["state"] == "NEEDS_REVIEW":
+    def _read_proposal(self, task, route, attempt, output, excluded, *, status="INVALID_PROPOSAL",
+                       limit=MAX_REJECTED_PROPOSALS):
+        try:
+            return parse_proposal(output, version=1)
+        except ProposalError as error:
+            excluded.add(route.key)
+            with transaction(self.db):
+                self._keep_draft(attempt, output)
+                self._reject(task, route, attempt, limit=limit, status=status, reason=str(error))
+
+    def _accept_proposal(self, task, coding, supervisor, proposal, attempt=None):
+        """The plan, its tasks and their events are accepted together or not at all."""
+        with transaction(self.db):
+            self.db.execute("INSERT INTO plans VALUES(?,?,?,?,?)",
+                            (task["project"], 1, task["id"], supervisor, json.dumps(proposal)))
+            self.transition(task, "ACCEPTED", update_attempt=attempt is not None, provider=supervisor, attempt=attempt)
+            self._accept_plan(task["project"], [
+                (t["objective"], t["acceptance"] if coding else t["objective"] + "\n", waits_for)
+                for t, waits_for in zip(proposal["tasks"], needs(proposal))], supervisor)
+
+    def proposals(self, tid):
+        """(route, proposal) for each model that proposed a plan since the last new tries, oldest first."""
+        return [(row["provider"], json.loads(row["body"])) for row in self.db.execute(
+            """SELECT provider, body FROM attempts JOIN provider_drafts ON provider_drafts.attempt=attempts.id
+               WHERE task=? AND status='PROPOSED' AND id>(SELECT tries_after FROM tasks WHERE id=attempts.task)
+               ORDER BY id""", (tid,))]
+
+    def _consult(self, task, project, coding, excluded):
+        """Let different models propose a plan each, and then one of them, or better another one, decide.
+
+        Every proposal is stored when it arrives, so a restart or a wait does not ask for it again. Models that
+        are not available are left out: this never needs more than one model, and never waits for long.
+        """
+        ask = self._plan_request(task, project, coding)
+        while task["state"] not in ("ACCEPTED", "NEEDS_REVIEW"):
+            proposals = self.proposals(task["id"])
+            planners = self._more_planners(task, ask, proposals, excluded)
+            if proposals and not planners:
+                if not self._decide(task, project, coding, proposals, excluded):
                     return
                 continue
-            # The plan, its tasks and their events are accepted together or not at all.
-            with transaction(self.db):
-                self.db.execute("INSERT INTO plans VALUES(?,?,?,?,?)",
-                                (task["project"], 1, task["id"], route.key, json.dumps(proposal)))
-                self.transition(task, "ACCEPTED", provider=route.key, attempt=attempt)
-                self._accept_plan(task["project"], [
-                    (t["objective"], t["acceptance"] if coding else t["objective"] + "\n", waits_for)
-                    for t, waits_for in zip(proposal["tasks"], needs(proposal))], route.key)
-            return
+            # Without anybody to ask, this parks the task and notes the reasons.
+            barred = {route.key for route in self.router.routes} - planners if planners else ()
+            answer = self.dispatch(task, ask, excluded, barred)
+            if not answer:
+                if not planners or self._is_paused(task) or planners == self._more_planners(task, ask, proposals, excluded):
+                    return
+                continue  # One of them turned out to be away for long. Go on without it.
+            route, attempt, output = answer
+            # Wrong answers stop the planning only if there is no right one.
+            limit = MAX_REJECTED_PROPOSALS + len(self.router.routes) * bool(proposals)
+            if self._read_proposal(task, route, attempt, output, excluded, limit=limit):
+                with transaction(self.db):
+                    self._keep_draft(attempt, output)
+                    self.transition(task, "QUEUED", attempt_status="PROPOSED", reason="plan_proposed",
+                                    provider=route.key, attempt=attempt)
+
+    def _is_paused(self, task):
+        return self.project(task["project"])["paused"]
+
+    def _within_reach(self, request_for, excluded):
+        """The routes that can answer now or soon. One that failed in this run counts only while it takes a break."""
+        now = self.router.clock()
+        resting = {row[0] for row in self.db.execute("SELECT route FROM provider_state WHERE cooldown_until>?", (now,))}
+        return [route for route in self.router.routes if (route.key not in excluded or route.key in resting)
+                and self.router.reachable(route, request_for(route))]
+
+    def _more_planners(self, task, ask, proposals, excluded):
+        """The routes of models that should still propose. From the third on, one is kept back to decide."""
+        asked = {model_name(route.split("/", 2)[2]) for route, _ in proposals}
+        if proposals:  # A model that answered in a wrong format is not worth another try then.
+            asked |= {model_name(row[0].split("/", 2)[2]) for row in self.db.execute(
+                "SELECT provider FROM attempts WHERE task=? AND status='INVALID_PROPOSAL'", (task["id"],))}
+        open_ = [route for route in self._within_reach(ask, excluded) if model_name(route.model) not in asked]
+        if len(proposals) >= MAX_PROPOSALS or len(proposals) > 1 and len({model_name(route.model) for route in open_}) < 2:
+            return set()
+        return {route.key for route in open_}
+
+    def _decide(self, task, project, coding, proposals, excluded):
+        """Have one model write the final plan. Return False if that has to wait.
+
+        A model that proposed nothing is preferred. If there is nobody to decide, the first proposal is the
+        plan, which is what the project would have had without asking several.
+        """
+        decide = self._plan_request(task, project, coding, [without_secrets(as_material([plan for _, plan in proposals]))])
+        if len(proposals) < 2 or self._count(task, ("INVALID_DECISION",)) >= MAX_INVALID_DECISIONS \
+                or not self._within_reach(decide, excluded):
+            self._accept_proposal(task, coding, *proposals[0])
+            return True
+        authors = {model_name(route.split("/", 2)[2]) for route, _ in proposals}
+        last = {route.key for route in self.router.routes if model_name(route.model) in authors}
+        answer = self.dispatch(task, decide, excluded, last=last)
+        if not answer:
+            return not self._is_paused(task) and not self._within_reach(decide, excluded)
+        route, attempt, output = answer
+        plan = self._read_proposal(task, route, attempt, output, excluded, status="INVALID_DECISION",
+                                   limit=MAX_INVALID_DECISIONS + 1)
+        if plan:
+            self._accept_proposal(task, coding, route.key, plan, attempt)
+        return True
 
     def prepare(self, task, base, output):
         try:

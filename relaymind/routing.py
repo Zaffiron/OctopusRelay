@@ -67,7 +67,9 @@ class Router:
             if route.key in last and (busy or soon):
                 break
             request = request_for(route)
-            reason = "wrote_the_change" if route.key in barred else policy_rejection(route, request, now)
+            reason = policy_rejection(route, request, now)
+            if route.key in barred:
+                reason = "wrote_the_change" if request.kind == "review" else reason or "not_asked_again"
             deadline = None
             if reason is None:
                 state = self.db.execute("SELECT * FROM provider_state WHERE route=?", (route.key,)).fetchone()
@@ -90,12 +92,26 @@ class Router:
             if deadline is not None:
                 deadlines.append(deadline)
                 # A service that keeps refusing names a short time again and again. Do not wait for that.
-                soon = soon or deadline <= now + PATIENCE_SECONDS and not (
-                    state and state["transient_failures"] >= PATIENCE_FAILURES)
+                soon = soon or self._is_soon(state, deadline, now)
             skipped.append({"route": route.key, "reason": reason, "retry_at": deadline})
         if not busy:
             self._log_skipped(task, skipped)
         return None, min(deadlines, default=None), busy
+
+    @staticmethod
+    def _is_soon(state, deadline, now):
+        return deadline <= now + PATIENCE_SECONDS and not (state and state["transient_failures"] >= PATIENCE_FAILURES)
+
+    def reachable(self, route, request):
+        """Whether a route may answer this request, now or soon enough to wait for it."""
+        now = self.clock()
+        state = self.db.execute("SELECT * FROM provider_state WHERE route=?", (route.key,)).fetchone()
+        if policy_rejection(route, request, now) or state and state["disabled_reason"]:
+            return False
+        if state and state["cooldown_until"] and state["cooldown_until"] > now:
+            return self._is_soon(state, state["cooldown_until"], now)
+        reason, deadline, _ = self.check_quota(route, request, now)
+        return reason is None or deadline is not None and self._is_soon(state, deadline, now)
 
     def _log_skipped(self, task, skipped):
         for details in skipped:
