@@ -101,6 +101,8 @@ If the overall goal has fights and says nothing else about them, build them like
 - After the first and the second won fight, not after the boss, the player finds two of these at random and takes one: 8 life, attack deals 1 more, block costs 1 less.
 - Before the first and the second room the player chooses between two doors. What is heard behind each hints at the enemy there.
   Behind the last door is the boss.
+- The enemy that appears is always the one that was heard behind the door taken, with full life. So make both enemies for the
+  two doors first, and set the enemy of the room only after the choice. A test takes each door in both rooms and checks this.
 - The game shows the life of both, a small map of the rooms, and at the start what the three choices do.
 - So that a test can play with a strategy that reacts, it can put its own function in place of the one that asks for a choice.
   That function gets the announced move. How this is done is free.
