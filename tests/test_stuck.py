@@ -110,6 +110,17 @@ class StuckTests(CodingCase):
         self.assertIn("__init__.py", worker.requests[0].context)
         self.assertIn("a loop that never ends", worker.requests[1].context)
 
+    def test_a_try_without_a_test_does_not_replace_a_better_one(self):
+        worker = CodeWorker(WRONG, WRONG, WRONG)
+        with self.app(self.named("a", worker)) as app:
+            app.run(self.start(app))
+            files, task = app.repo.files(app.repo.head("HEAD")), {"id": 1}
+            newest = app._last_try(task, app.repo.head("HEAD"), files)["id"]
+            app.db.execute("UPDATE checks SET output=? WHERE attempt=?", (b"NO TESTS RAN", newest))
+            self.assertLess(app._last_try(task, app.repo.head("HEAD"), files)["id"], newest)
+            app.db.execute("UPDATE checks SET output=?", (b"NO TESTS RAN",))
+            self.assertEqual(app._last_try(task, app.repo.head("HEAD"), files)["id"], newest)
+
     def test_says_what_to_do_if_the_check_found_no_test(self):
         worker = CodeWorker(FIX, WRONG, WRONG)
         with self.app(self.named("a", worker)) as app:

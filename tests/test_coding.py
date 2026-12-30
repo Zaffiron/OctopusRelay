@@ -187,6 +187,16 @@ class ContextTests(RepositoryCase):
         self.assertIn("[start cut off]", text)
         self.assertLessEqual(len(text.encode()), 3000)
 
+    def test_files_that_are_needed_come_before_a_long_problem(self):
+        context = self.context()
+        context._ranked = [("other.py", "o" * 300), ("game.py", "g" * 2000)]
+        context.reject("x" * 2500 + "\nAssertionError: 198 wins")
+        self.assertFalse(context.shows(["game.py"], 3500))
+        context.need(["game.py"])
+        self.assertTrue(context.shows(["game.py"], 3500))
+        self.assertIn("AssertionError: 198 wins", context.text(3500))
+        self.assertLessEqual(len(context.text(3500).encode()), 3500)
+
 
 class CodeWorker:
     """Answers code requests from a script."""

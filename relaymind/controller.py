@@ -544,6 +544,7 @@ class Controller:
             _, tried = self._coding_context(task, last_try["revision"], project, coding,
                                             hint="\n" + "\n".join(last_try["contents"]), rules=[REPAIR_RULE, *rules])
             self._add_feedback(task, tried, last_try["id"])
+            tried.need(last_try["contents"])
             repair = self._code_request(task, project, "code", tried)
 
         def request_for(route):
@@ -574,11 +575,13 @@ class Controller:
         return True
 
     def _last_try(self, task, base, files):
-        """The newest change of this task that was turned down, if it still fits on base, or None."""
-        row = self.db.execute(
-            """SELECT attempts.id, checks.revision FROM attempts JOIN checks ON checks.attempt=attempts.id
+        """The newest change of this task that was turned down and had a test, if it still fits on base, or None."""
+        rows = self.db.execute(
+            """SELECT attempts.id, checks.revision, checks.output FROM attempts JOIN checks ON checks.attempt=attempts.id
                WHERE task=? AND attempts.status IN ('CHECK_FAILED','REVIEW_REJECTED') AND checks.revision IS NOT NULL
-               ORDER BY attempts.id DESC LIMIT 1""", (task["id"],)).fetchone()
+               ORDER BY attempts.id DESC""", (task["id"],)).fetchall()
+        # One without any test must not replace one that got further.
+        row = next((row for row in rows if not NO_TESTS.search(row["output"])), rows[0] if rows else None)
         try:
             if not row or self.repo.head(row["revision"] + "^") != base:
                 return None
@@ -722,8 +725,8 @@ class Controller:
                JOIN checks ON checks.attempt=attempts.id JOIN provider_drafts ON provider_drafts.attempt=attempts.id
                LEFT JOIN reviews ON reviews.candidate=attempts.id
                WHERE attempts.task=? AND attempts.status IN ('INVALID_CHANGE','CHECK_FAILED','REVIEW_REJECTED','CONFLICT')
-               ORDER BY attempts.id DESC LIMIT ?""", (task["id"], STUCK_AFTER)).fetchall()
-        for row in sorted(rows, key=lambda row: row["id"] != shown):
+               ORDER BY attempts.id=? DESC, attempts.id DESC LIMIT ?""", (task["id"], shown, STUCK_AFTER)).fetchall()
+        for row in rows:
             advice = ADD_A_TEST if NO_TESTS.search(row["output"]) else CHECK_RESULTS.get(row["status"], "")
             problem = as_feedback(json.loads(row["review"])) if row["status"] == "passed" else \
                 f"Result: {row['status']}. {advice}Details, or the end of the check's output:\n" \

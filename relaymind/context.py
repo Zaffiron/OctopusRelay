@@ -60,6 +60,7 @@ class Context:
             self._intro.append("Tasks already completed:\n" + "\n".join(f"- {objective}" for objective in done))
         self._intro += rules
         self._feedback = []
+        self._needed = frozenset()
         self._names = []
         self._ranked = self._rank(repo, files, f"{task}\n{acceptance}", _words(f"{task} {acceptance}"))
 
@@ -98,6 +99,10 @@ class Context:
         if previous is not None:
             self._feedback.append("That answer was:\n" + without_secrets(_tail(previous, MAX_PREVIOUS_CHARACTERS)))
 
+    def need(self, paths):
+        """Give these files room before the feedback. Whoever repairs an answer has to see all of it."""
+        self._needed = frozenset(paths)
+
     def shows(self, paths, limit):
         """Whether text(limit) holds all these files whole."""
         return set(paths) <= self._render(limit)[1]
@@ -108,8 +113,12 @@ class Context:
     def _render(self, limit):
         # The last part of the feedback is the first thing to give up when space is short.
         parts = list(self._intro)
+        files = {path: f"=== Content of {path} ===\n{body}\n=== End of {path} ===" for path, body in self._ranked}
+        needed = _size([files[path] for path in self._needed if path in files])
+        # A few hundred bytes are left for the names of the files and what stands between the parts.
+        feedback = max(MIN_FEEDBACK_BYTES + _size(parts), min(limit // 2, limit - needed - 400))
         for part in self._feedback:
-            room = limit // 2 - _size(parts)
+            room = feedback - _size(parts)
             if len(part.encode()) > room >= MIN_FEEDBACK_BYTES and part.startswith(REJECTED):
                 # Whoever repairs has to know what is wrong. The end of a check's output says it best.
                 end = part.encode()[len((REJECTED + CUT_OFF).encode()) - room:].decode(errors="ignore")
@@ -129,8 +138,7 @@ class Context:
             names += f"and {len(self._names) - shown} more\n"
         parts.append(names)
         room, whole = limit - _size(parts), set()
-        for path, body in self._ranked:
-            part = f"=== Content of {path} ===\n{body}\n=== End of {path} ==="
+        for path, part in sorted(files.items(), key=lambda item: item[0] not in self._needed):
             if len(part.encode()) + 2 <= room:
                 parts.append(part)
                 whole.add(path)
