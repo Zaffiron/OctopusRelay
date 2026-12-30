@@ -115,11 +115,21 @@ Reviews look at one task at a time, and a planner can make a request smaller tha
 and where a second model has to approve each change:
 
 - Before the plan, one AI writes down what your request means, as things that you can see or do. It sees no code. The
-  page shows this list under "How your request was understood", and the planner has to cover all of it.
-- When all tasks are done, an AI that did not write the work, if there is one, compares the result with that list, point by point.
+  page shows this list under "How your request was understood". The planner has to cover all of it, and whoever writes code sees it.
+- If your goal calls itself tiny, small, little or minimal, Relay joins the steps of the first plan into one task, unless they are too long for that.
+- When all tasks are done, Relay starts the result in the sandbox, without network. An AI says how: once like a user who knows
+  what they do, once like one who does not think, and once with wrong entries.
+- A game or quiz is also played 30 times with random entries, for up to a minute. If players who do not think win
+  most of the time, if nobody ever wins, or if an entry breaks the program, then it is not done. Relay counts that itself, and no AI can overrule it.
+  This works only for programs that read typed lines, and if the AI names a text from the code that is shown only after a win.
+- An AI that did not write the work, if there is one, then compares the result and what happened with the list, point by
+  point. The page shows it all under "How it was tried out".
+- What you change, add, remove or ask for later counts more than the list and the first plan. The AI that compares gets it in
+  your words, oldest first, and a change to a task is a point of its own. What an AI wrote into a plan is never shown as your decision.
 - What is missing goes back to the planner, up to two times in a row. After that the project stops and you decide:
   "Let an AI plan what is missing", "It is fine like this", or add a task yourself. On the command line these are `replan`, `keep-plan` and `add`.
-- This costs at least two more requests for each project. The AI reads the code and does not run it, so it can be wrong. Try the result yourself.
+- This costs at least three more requests for each project. Windows, web pages and graphics are not looked at, and the AI can
+  be wrong. Try the result yourself.
 
 #### Change the plan on the way
 
@@ -169,15 +179,16 @@ For each task the controller:
 3. Accepts edits only in a strict format: exact text to replace, or a whole file.
    Deleting and renaming files is not supported.
 4. Builds a commit from the edits and runs your check on it in the sandbox. If it
-   fails, the reason and the end of its output go into the next request.
+   fails, the reason and the end of its output go into the next request. That request builds on the
+   answer that failed, so a small fault takes a small edit. If the answer is too long for a model's `context_bytes`, it starts again.
 5. Asks a [second model](#review-by-a-second-model) to review a change that passed.
    If it finds a problem, that goes into the next request as well.
 6. Puts the approved commit on the project's own ref. Your branch, index and
    working files stay as they are.
 
 After two wrong changes, whether the check or the reviewer turned them down, a
-[different model takes over](#when-a-task-goes-wrong-twice). After three, the task stops with `NEEDS_REVIEW`. `status` then shows each of them with its revision and
-the reviewer's reasons. `retry <task> --hint "..."` gives the task three new tries, and the models read your hint.
+[different model takes over](#when-a-task-goes-wrong-twice). After six, the task stops with `NEEDS_REVIEW`. `status` then shows each of them with its revision and
+the reviewer's reasons. `retry <task> --hint "..."` gives the task six new tries, and the models read your hint.
 
 A worker can never change `.github`, other Git and CI settings, editor settings or
 agent instructions. Tests and test settings that existed before the project, such
@@ -223,10 +234,10 @@ before it spends a request. You can also [approve a change yourself](#use-your-o
 
 You choose this for each project, in the form "New project" or with `plan --when-stuck`:
 
-- **A different AI model takes over** (`switch`, the default, also for older projects). It gets the third try, and sees the last two
-  answers and what was wrong with them. Its change is checked and reviewed like any other, and may be reviewed by the model that failed.
+- **A different AI model takes over** (`switch`, the default, also for older projects). It gets the third try, works on the last
+  answer, and sees what was wrong with the last two. Its change is checked and reviewed like any other, and may be reviewed by the model that failed.
   The same model at another provider does not count as different.
-- **Stop, so that you can use your own AI chat** (`ask`). The task stops with `NEEDS_REVIEW` after two wrong changes instead of three.
+- **Stop, so that you can use your own AI chat** (`ask`). The task stops with `NEEDS_REVIEW` after two wrong changes instead of six.
 
 If the other model is busy or will be back within 10 minutes, the task waits for it. If none is available, or it refused three
 times in a row, the first model gets the third try. A different model is not always a better one, so this may not help either.
@@ -245,7 +256,7 @@ name the model that wrote it.
   the chat does with the rest is up to you: the privacy and price rules only cover the services that you set up.
 - The answer is treated like any other. It is checked in the sandbox and then reviewed by a model with another name.
 - If it does not work, the page says why and gives you a text for the chat. Wrong answers do not count
-  towards the limit of three.
+  towards the limit of six.
 - You name the model, so nothing can prove it. A wrong name can let a model review its own work.
 
 **Review it yourself** appears while a checked change waits for its review. It shows the change, and your

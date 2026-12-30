@@ -9,12 +9,12 @@ from relaymind import sandbox
 from relaymind.controller import Coding
 from relaymind.providers import ProviderError
 from relaymind.review import ReviewError, as_feedback, model_name, parse_review
-from tests.test_coding import BROKEN, CHECK, FIX, FIXED, WRONG, CodeWorker, CodingCase, answer
+from tests.test_coding import BROKEN, CHECK, FIX, FIXED, WRONG, CodeWorker, CodingCase, answer, doubles
 
 APPROVE = {"verdict": "approve", "problems": [], "summary": "Doubles the number"}
 REJECT = {"verdict": "reject", "summary": "Doubles",
           "problems": [{"path": "calc.py", "problem": "double(None) raises, return None instead"}]}
-OTHER_FIX = answer(("calc.py", "return n", "return n + n"))
+OTHER_FIX = doubles("n + n")
 
 
 class VerdictTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class ReviewTests(CodingCase):
         body = "import os\n" + "# a\n" * 5 + BROKEN + "# filler\n" * 1500
         self.commit({"calc.py": body})
         reviewer = CodeWorker(APPROVE)
-        with self.app(*self.pair(CodeWorker(FIX), reviewer, context_bytes=4000)) as app:
+        with self.app(*self.pair(CodeWorker(answer(("calc.py", "return n", "return n * 2"))), reviewer, context_bytes=4000)) as app:
             app.run(self.start(app))
         context = reviewer.requests[0].context
         self.assertNotIn("Content of calc.py", context)

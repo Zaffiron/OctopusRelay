@@ -12,6 +12,9 @@ MAX_FILE_BYTES = 65536
 MAX_READ_BYTES = 8 * 1024 * 1024
 MAX_FEEDBACK_CHARACTERS = 3000
 MAX_PREVIOUS_CHARACTERS = 6000
+MIN_FEEDBACK_BYTES = 300
+REJECTED = "A previous answer to this task was rejected.\n"
+CUT_OFF = "[start cut off]\n"
 
 SECRET_NAME = re.compile(
     r"(?:^|/)(?:\.env(?!\.example$)[^/]*|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.aws|\.ssh|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|"
@@ -42,7 +45,7 @@ def looks_secret(path, body):
 
 
 def _tail(text, characters):
-    return text if len(text) <= characters else "[start cut off]\n" + text[-characters:]
+    return text if len(text) <= characters else CUT_OFF + text[-characters:]
 
 
 class Context:
@@ -57,6 +60,7 @@ class Context:
             self._intro.append("Tasks already completed:\n" + "\n".join(f"- {objective}" for objective in done))
         self._intro += rules
         self._feedback = []
+        self._needed = frozenset()
         self._names = []
         self._ranked = self._rank(repo, files, f"{task}\n{acceptance}", _words(f"{task} {acceptance}"))
 
@@ -89,19 +93,37 @@ class Context:
             ranked.append((-score, len(content), path, body))
         return [(path, body) for _, _, path, body in sorted(ranked)]
 
-    def reject(self, problem, previous):
+    def reject(self, problem, previous=None):
         """Tell the next worker why an answer was turned down. Call it for the newest answer first."""
-        self._feedback += [
-            "A previous answer to this task was rejected.\n"
-            + without_secrets(_tail(problem, MAX_FEEDBACK_CHARACTERS)),
-            "That answer was:\n" + without_secrets(_tail(previous, MAX_PREVIOUS_CHARACTERS)),
-        ]
+        self._feedback.append(REJECTED + without_secrets(_tail(problem, MAX_FEEDBACK_CHARACTERS)))
+        if previous is not None:
+            self._feedback.append("That answer was:\n" + without_secrets(_tail(previous, MAX_PREVIOUS_CHARACTERS)))
+
+    def need(self, paths):
+        """Give these files room before the feedback. Whoever repairs an answer has to see all of it."""
+        self._needed = frozenset(paths)
+
+    def shows(self, paths, limit):
+        """Whether text(limit) holds all these files whole."""
+        return set(paths) <= self._render(limit)[1]
 
     def text(self, limit):
+        return self._render(limit)[0]
+
+    def _render(self, limit):
         # The last part of the feedback is the first thing to give up when space is short.
         parts = list(self._intro)
+        files = {path: f"=== Content of {path} ===\n{body}\n=== End of {path} ===" for path, body in self._ranked}
+        needed = _size([files[path] for path in self._needed if path in files])
+        # A few hundred bytes are left for the names of the files and what stands between the parts.
+        feedback = max(MIN_FEEDBACK_BYTES + _size(parts), min(limit // 2, limit - needed - 400))
         for part in self._feedback:
-            if _size(parts) + len(part.encode()) <= limit // 2:
+            room = feedback - _size(parts)
+            if len(part.encode()) > room >= MIN_FEEDBACK_BYTES and part.startswith(REJECTED):
+                # Whoever repairs has to know what is wrong. The end of a check's output says it best.
+                end = part.encode()[len((REJECTED + CUT_OFF).encode()) - room:].decode(errors="ignore")
+                part = REJECTED + CUT_OFF + end
+            if len(part.encode()) <= room:
                 parts.append(part)
         names = "Files in the repository:\n"
         room = max(0, limit - _size(parts)) // 4
@@ -115,13 +137,13 @@ class Context:
         if shown < len(self._names):
             names += f"and {len(self._names) - shown} more\n"
         parts.append(names)
-        room = limit - _size(parts)
-        for path, body in self._ranked:
-            part = f"=== Content of {path} ===\n{body}\n=== End of {path} ==="
+        room, whole = limit - _size(parts), set()
+        for path, part in sorted(files.items(), key=lambda item: item[0] not in self._needed):
             if len(part.encode()) + 2 <= room:
                 parts.append(part)
+                whole.add(path)
                 room -= len(part.encode()) + 2
-        return "\n\n".join(parts)
+        return "\n\n".join(parts), whole
 
 
 def _size(parts):

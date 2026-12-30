@@ -5,7 +5,7 @@ import unittest
 
 from relaymind.providers import ProviderError, Result
 from relaymind.supervisor import (MAX_OBJECTIVE_BYTES, MAX_PROPOSAL_BYTES, MAX_TASKS, ProposalError,
-                                  needs, parse_proposal)
+                                  as_one_task, needs, parse_proposal)
 from tests import test_routing
 
 
@@ -48,6 +48,15 @@ class ProposalTests(unittest.TestCase):
     def test_a_task_waits_for_all_earlier_ones_that_it_does_not_call_independent(self):
         self.assertEqual(needs(proposal(task("a"), task("b", 1), task("c"), task("d", 2, 3), task("e", 1, 2, needs=[2]))),
                          [[], [], [1, 2], [1], [2, 3, 4]])
+
+    def test_the_steps_of_a_small_goal_become_one_task_if_it_can_hold_them(self):
+        steps = proposal(task("a room"), task("a boss"))
+        [joined] = as_one_task(steps, "Make a Tiny game")["tasks"]
+        self.assertEqual(joined, {"objective": "Do all of this as one change: (1) a room (2) a boss",
+                                  "acceptance": "(1) done (2) done", "depends_on": [], "independent_of": []})
+        long = proposal(*[task("x" * MAX_OBJECTIVE_BYTES)] * 3)
+        for plan, goal in ((steps, "Make a game"), (steps, "Tell a minister"), (long, "a tiny game"), (proposal(task("a")), "a tiny game")):
+            self.assertIs(as_one_task(plan, goal), plan)
 
     def test_rejects_malformed_or_unauthorized_proposals(self):
         extra = {**task("one"), "command": "rm"}

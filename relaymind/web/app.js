@@ -79,7 +79,7 @@ const REASONS = {
   answer_not_json: "the answer was cut off or not in the required format",
   rate_limited: "it reached its limit", transient_failure: "it did not answer",
 };
-Object.assign(REASONS, { plan_proposed: "it proposed a plan", tried_again: "you gave it new tries", given_back: "you gave it back to the AI services", goal_listed: "it wrote down what you asked for",
+Object.assign(REASONS, { plan_proposed: "it proposed a plan", tried_again: "you gave it new tries", given_back: "you gave it back to the AI services", goal_listed: "it wrote down what you asked for", result_tried: "it was tried out",
   goal_not_met: "the result still lacks something you asked for", goal_check_wrong_fields: "the answer was not in the required format",
   find_not_found: "it wanted to replace text that is not in the file", timeout: "the check took too long", conflict: "it clashed with accepted work" });
 const reason = code => REASONS[code] ?? String(code).replaceAll("_", " ");
@@ -197,6 +197,7 @@ const EVENTS = {
   PLAN_ACCEPTED: p => `Plan accepted with ${count(p.tasks, "task")}${p.replaced ? `, which replace ${p.replaced}` : ""}`,
   TASK_ADDED: () => "you added it", TASK_CHANGED: () => "you changed it", TASK_REMOVED: () => "you removed it", PLAN_KEPT: () => "You kept the old plan",
   GOAL_CHECKED: p => p.missing ? `Compared with your request: ${p.missing} of ${count(p.asked, "point")} missing` : "Compared with your request: nothing is missing",
+  RESULT_TRIED: p => p.runs ? `Started the result ${count(p.runs + p.games, "time")} to see what happens` : "There was nothing to start",
   GOAL_SETTLED: () => "You took the result as it is",
   FILES_WITHHELD: p => `${count(p.count, "file")} kept on this computer, because of possible secrets`,
   ROUTE_SKIPPED: p => `${service(p.route)} was skipped: ${reason(p.reason)}`,
@@ -222,7 +223,22 @@ function goalCheck(check, outdated) {
       el("li", { className: "task" }, el("span", { ariaHidden: "true", className: "quiet" }, item.met ? "✓" : "✗"), el("p", {}, item.requirement),
         el("span", { className: `state ${item.met ? "good" : "warn"}` }, item.met ? "Done" : "Missing"),
         el("div", { className: "more" }, el("small", {}, item.evidence))))),
-    el("small", {}, `Judged by ${service(check.route)}, which read the code and did not run it.`));
+    el("small", {}, `Judged by ${service(check.route)}, ${check.tried?.runs.length ? "which saw the code and what happened when it was started" : "which read the code. The result was not started"}.`),
+    tryStory(check.tried));
+}
+
+const USERS = { good: "A user who knows what they do", thoughtless: "A user who does not think", mistaken: "A user who types wrong things" };
+
+/** What happened when Relay started the result. */
+function tryStory(tried) {
+  if (!tried?.runs.length) return null;
+  const { games } = tried;
+  return el("details", { dataset: { key: "tried" } }, el("summary", {}, "How it was tried out"),
+    games && el("p", {}, `Relay played it ${games.played} times with random entries: ${games.won} won, ${games.lost} lost, ${games.broke} broke. `
+      + `A player who does not think won ${games.thoughtless_won} of ${games.thoughtless}.`),
+    tried.runs.map((run, index) => [el("h3", {}, index === 1 ? "The same once more" : USERS[run.user]),
+      el("p", { className: "quiet" }, `${run.command}${run.input && index !== 1 ? `, entered: ${run.input.trimEnd().split("\n").map(line => line || "nothing").join(", ")}` : ""}`),
+      el("pre", {}, run.output || "It showed nothing.")]));
 }
 
 function eventRow(event, names) {

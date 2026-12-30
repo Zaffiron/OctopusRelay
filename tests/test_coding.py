@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import shutil
@@ -71,6 +72,15 @@ class AnswerTests(unittest.TestCase):
         result = self.apply(("a.py", "one", "two"), ("a.py", "two", "three"), ("new/b.py", "", "b"),
                             ("same.py", "x", "x"), contents={"a.py": b"one\r\n", "same.py": b"x"})
         self.assertEqual(result, {"a.py": b"three\r\n", "new/b.py": b"b"})
+
+    def test_a_copy_may_differ_in_blank_lines_and_line_ends(self):
+        body = b"def a():  \n    x = 1\n\n\n    return x\n\ndef b():\n    return 1\n"
+        for find in ("def a():\n    x = 1\n    return x\n", "\ndef a():\n    x = 1  \n\n    return x"):
+            self.assertEqual(self.apply(("a.py", find, "\ndef a():\n    return 2\n"), contents={"a.py": body}),
+                             {"a.py": b"def a():\n    return 2\n\ndef b():\n    return 1\n"})
+        for find in ("def a():\nx = 1\n", "  \n \n", "def a():\n    return x"):
+            self.assert_reason("find_not_found", self.apply, ("a.py", find, "y"), contents={"a.py": body})
+        self.assert_reason("find_not_found", self.apply, ("a.py", "x\n\ny", "z"), contents={"a.py": b"x\ny\nx\ny\n"})
 
     def test_rejects_edits_that_do_not_fit(self):
         contents = {"a.py": b"xx", "bin": b"\xff", "big": b"x" * (MAX_FILE_BYTES + 1), "folder/c": b""}
@@ -169,6 +179,24 @@ class ContextTests(RepositoryCase):
         self.assertNotIn("abcdefgh1234", text)
         self.assertLess(text.count("x"), 3200)
 
+    def test_a_long_problem_is_cut_to_fit_instead_of_left_out(self):
+        context = self.context()
+        context.reject("x" * 2500 + "\nAssertionError: 198 wins")
+        text = context.text(3000)
+        self.assertIn("AssertionError: 198 wins", text)
+        self.assertIn("[start cut off]", text)
+        self.assertLessEqual(len(text.encode()), 3000)
+
+    def test_files_that_are_needed_come_before_a_long_problem(self):
+        context = self.context()
+        context._ranked = [("other.py", "o" * 300), ("game.py", "g" * 2000)]
+        context.reject("x" * 2500 + "\nAssertionError: 198 wins")
+        self.assertFalse(context.shows(["game.py"], 3500))
+        context.need(["game.py"])
+        self.assertTrue(context.shows(["game.py"], 3500))
+        self.assertIn("AssertionError: 198 wins", context.text(3500))
+        self.assertLessEqual(len(context.text(3500).encode()), 3500)
+
 
 class CodeWorker:
     """Answers code requests from a script."""
@@ -190,11 +218,33 @@ class CodeWorker:
         return Result(reply if isinstance(reply, bytes) else json.dumps(reply).encode())
 
 
-FIX = answer(("calc.py", "return n", "return n * 2"))
-WRONG = answer(("calc.py", "return n", "return n + 1"))
+def doubles(expression):
+    """An answer that replaces the whole file, so it fits on the project and on an earlier try."""
+    return answer(("calc.py", "", f"def double(n):\n    return {expression}\n"))
+
+
+FIX = doubles("n * 2")
+tries = itertools.count(1)
+
+
+class Wrong(dict):
+    """The same mistake in new words each time, because repeating an answer to the letter changes nothing."""
+
+    def __call__(self):
+        return doubles(f"n + 1  # {next(tries)}")
+
+
+WRONG = Wrong(doubles("n + 1"))
 
 
 class CodingCase(RepositoryCase):
+    def setUp(self):
+        super().setUp()
+        # Most tests of the limit need only to reach it. test_stuck checks the real one.
+        limit = patch("relaymind.controller.MAX_REJECTED_CHANGES", 3)
+        limit.start()
+        self.addCleanup(limit.stop)
+
     def start(self, app, *steps, **coding):
         return app.plan("make it work", list(steps) or ["fix double"], policy="zero-cost",
                         coding=Coding(CHECK.split(), **coding))
@@ -366,6 +416,14 @@ class CodingTests(CodingCase):
         self.assertLessEqual(len(small.requests[0].text.encode()), 1500)
         self.assertNotIn("filler", small.requests[0].context)
         self.assertIn("filler", large.requests[0].context)
+
+    def test_a_small_goal_is_done_in_one_change(self):
+        steps = [{"objective": name, "depends_on": [], "independent_of": [], "acceptance": "seen"} for name in ("one", "two")]
+        worker = CodeWorker({"plan_version": 1, "rationale": "", "risks": [], "tasks": steps}, FIX)
+        with self.app(self.route("one", worker)) as app:
+            app.run(app.plan("a tiny repair", [], policy="zero-cost", supervise=True, coding=Coding(CHECK.split())))
+            self.assertEqual(self.rows(app, "SELECT objective, state FROM tasks WHERE kind='work'"),
+                             [("Do all of this as one change: (1) one (2) two", "COMMITTED")])
 
     def test_worker_code_cannot_reach_the_repository(self):
         attack = answer(("calc.py", "", FIXED + f"import os\nassert not os.path.exists({self.repo!r})\n"
