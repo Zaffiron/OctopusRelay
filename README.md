@@ -199,7 +199,7 @@ solved, how long an answer took, how many tokens it cost, and how each did in yo
 First live comparison, on 2026-12-29 with Groq's free plan: `openai/gpt-oss-20b` solved 3 of 6 code exercises, and twice wrote
 only the tests. `openai/gpt-oss-120b` solved 1, because 5 answers lacked required fields. That came from
 the setting `json_schema`: with `json_object` it solved 3, and 1 answer was in the wrong format. Both gave the right verdict in
-every review that was answered. The page now chooses `json_object` for new services with this model. If you added it earlier,
+every review that was answered but one, where the text of the exercise could be read in two ways. It is clearer now, and the model then judged it right. The page now chooses `json_object` for new services with this model. If you added it earlier,
 choose Change, then More settings, and set "Form of its answers" to "Only asked for". OpenRouter's free GLM model answered nothing but 429.
 
 ### Several tasks at the same time

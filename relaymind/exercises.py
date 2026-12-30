@@ -319,7 +319,7 @@ class MonthTests(unittest.TestCase):
     *_pair("transfer", "Review a money transfer",
            "Add transfer(accounts, source, target, amount) to bank.py. accounts maps names to balances in cents. An amount "
            "that is not above 0, an unknown name or a balance that is too low raises ValueError, and then no balance changes. "
-           "A transfer to the same account changes nothing.",
+           "Source and target may be the same account, whose balance is then the same afterwards. The same errors apply to it.",
            {"bank.py": "def balance(accounts, name):\n    return accounts[name]\n"}, "bank.py",
            '''def balance(accounts, name):
     return accounts[name]
