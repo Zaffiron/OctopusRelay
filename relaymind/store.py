@@ -109,6 +109,10 @@ PRAGMA user_version=8;
 VERSION = 8
 
 
+class StaleTask(ValueError):
+    """Someone else changed the task since it was read."""
+
+
 def connect(path):
     # Tasks that run at the same time have a connection each and take turns to write.
     db = sqlite3.connect(path, isolation_level=None, timeout=60)

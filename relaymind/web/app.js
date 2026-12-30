@@ -76,7 +76,8 @@ const REASONS = {
   answer_not_json: "the answer was cut off or not in the required format",
   rate_limited: "it reached its limit", transient_failure: "it did not answer",
 };
-Object.assign(REASONS, { plan_proposed: "it proposed a plan", tried_again: "you gave it new tries", given_back: "you gave it back to the AI services",
+Object.assign(REASONS, { plan_proposed: "it proposed a plan", tried_again: "you gave it new tries", given_back: "you gave it back to the AI services", goal_listed: "it wrote down what you asked for",
+  goal_not_met: "the result still lacks something you asked for", goal_check_wrong_fields: "the answer was not in the required format",
   find_not_found: "it wanted to replace text that is not in the file", timeout: "the check took too long", conflict: "it clashed with accepted work" });
 const reason = code => REASONS[code] ?? String(code).replaceAll("_", " ");
 
@@ -94,6 +95,7 @@ function taskState(task, project, numbers) {
     case "COMMITTED": return ["good", "Done", "Done"];
     case "LEASED": case "RUNNING":
       if (task.kind === "plan") return ["busy", "Planning", `${who} is planning`];
+      if (task.kind === "goal") return ["busy", "Comparing", task.acceptance ? `${who} is comparing` : `${who} is reading it`];
       return task.change_checked ? ["busy", "In review", `${who} is reviewing`] : ["busy", "Working", `${who} is working`];
     case "VALIDATING": return ["busy", "Checking", "Checking the answer"];
     case "PREPARED": return ["busy", "Saving", "Saving the result"];
@@ -164,7 +166,11 @@ function taskRow(task, project, numbers, work) {
     el("button", { type: "button", className: "action plain", dataset: { key: `${name}-${task.id}` }, onclick }, text);
   const waits = task.needs.some(id => project.tasks.some(other => other.id === id && other.state !== "COMMITTED"));
   const buttons = [
-    task.state === "NEEDS_REVIEW" && action("retry", () => retry(task, project), "Try again"),
+    task.kind === "goal" && project.goal_check && task.state === "NEEDS_REVIEW" && [
+      action("missing", () => replan(project, missing(project.goal_check).map(item => `- ${item.requirement}`).join("\n")), "Let an AI plan what is missing"),
+      action("fine", event => act(event.currentTarget, inFolder(`projects/${project.id}/keep`)), "It is fine like this")],
+    task.kind === "goal" && task.acceptance && !project.goal_check && idle && action("fine", event => act(event.currentTarget, inFolder(`projects/${project.id}/keep`)), "Finish without this"),
+    task.state === "NEEDS_REVIEW" && action("retry", () => retry(task, project), task.kind === "goal" ? "Compare again" : "Try again"),
     task.review_waiting && idle && !replanning && action("approve", () => approve(task).catch(fail), "Review it yourself"),
     project.coding && task.kind === "work" && !replanning && (task.state === "MANUAL" || idle && !task.change_checked && !waits)
       && action("chat", () => useChat(task, project).catch(fail), task.state === "MANUAL" ? "Paste the answer" : "Use your own AI chat"),
@@ -179,7 +185,7 @@ function taskRow(task, project, numbers, work) {
     el("ul", {}, task.rejected.map(item => el("li", {}, `${service(item.provider)}: `
       + (item.review?.verdict === "reject" ? `the reviewer said: ${item.review.summary}` : reason(item.result)))))));
   return el("li", { className: "task" }, el("span", { className: "quiet" }, String(numbers.get(task.id) ?? "")),
-    el("p", {}, task.kind !== "plan" ? task.objective : newer ? `Make a new plan for the rest: ${task.acceptance}` : "Split the goal into tasks"),
+    el("p", {}, task.kind === "goal" ? task.acceptance ? "Compare the whole result with your request" : "Write down what you asked for" : task.kind !== "plan" ? task.objective : newer ? `Make a new plan for the rest: ${task.acceptance}` : "Split the goal into tasks"),
     el("span", { className: `state ${tone}` }, sentence), more.length > 0 && el("div", { className: "more" }, more));
 }
 
@@ -187,6 +193,8 @@ const EVENTS = {
   PLAN_REQUESTED: () => "Asked for a plan", PAUSED: () => "Paused", RESUMED: () => "Resumed",
   PLAN_ACCEPTED: p => `Plan accepted with ${count(p.tasks, "task")}${p.replaced ? `, which replace ${p.replaced}` : ""}`,
   TASK_ADDED: () => "you added it", TASK_CHANGED: () => "you changed it", TASK_REMOVED: () => "you removed it", PLAN_KEPT: () => "You kept the old plan",
+  GOAL_CHECKED: p => p.missing ? `Compared with your request: ${p.missing} of ${count(p.asked, "point")} missing` : "Compared with your request: nothing is missing",
+  GOAL_SETTLED: () => "You took the result as it is",
   FILES_WITHHELD: p => `${count(p.count, "file")} kept on this computer, because of possible secrets`,
   ROUTE_SKIPPED: p => `${service(p.route)} was skipped: ${reason(p.reason)}`,
   TAKEN_OVER: p => `${service(p.provider)} took over after two wrong answers`,
@@ -198,6 +206,21 @@ const EVENTS = {
   RETRY_WAIT: p => `waits until ${when(p.retry_at)}`, BLOCKED: p => `blocked: ${reason(p.reason)}`,
   QUEUED: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}` : p.reason && reason(p.reason),
 };
+
+const missing = check => check.requirements.filter(item => !item.met);
+
+/** What the person asked for, point by point, and whether the result does it. */
+function goalCheck(check, outdated) {
+  const lacks = missing(check).length;
+  return el("section", {}, el("h2", {}, "Compared with your request"),
+    el("p", {}, `${lacks ? `${lacks} of ${count(check.requirements.length, "point")} ${lacks === 1 ? "is" : "are"} missing. ` : ""}${check.summary}`),
+    outdated && el("p", { className: "quiet" }, "This was before the open tasks. It is compared again after them."),
+    el("ul", { className: "rows" }, [...missing(check), ...check.requirements.filter(item => item.met)].map(item =>
+      el("li", { className: "task" }, el("span", { ariaHidden: "true", className: "quiet" }, item.met ? "✓" : "✗"), el("p", {}, item.requirement),
+        el("span", { className: `state ${item.met ? "good" : "warn"}` }, item.met ? "Done" : "Missing"),
+        el("div", { className: "more" }, el("small", {}, item.evidence))))),
+    el("small", {}, `Judged by ${service(check.route)}, which read the code and did not run it.`));
+}
 
 function eventRow(event, names) {
   const text = EVENTS[event.type] ? EVENTS[event.type](event.payload) : reason(event.type.toLowerCase());
@@ -215,7 +238,7 @@ function planStory({ plans = [] }) {
   return el("details", { dataset: { key: "plan" } }, el("summary", {}, "How this plan came about"), made.map(({ version, supervisor, proposal, wish, proposals }) => {
     const several = proposals.length > 1, authors = list(proposals.map(item => service(item.route)));
     return [made.length > 1 && el("h3", {}, version ? `Plan ${version}` : "The next plan"),
-      wish && el("p", {}, el("b", {}, "You asked for: "), wish),
+      wish && el("p", {}, wish.startsWith("The finished result") ? wish : [el("b", {}, "You asked for: "), wish]),
       several && el("p", {}, `${authors} each proposed a plan, without seeing the others.`),
       supervisor ? el("p", {}, el("b", {}, several ? `${service(supervisor)} decided: ` : `Planned by ${service(supervisor)}: `), proposal.rationale)
         : el("p", {}, "The plan is not decided yet."),
@@ -262,9 +285,9 @@ function editTask(project, work, numbers, task) {
 const removeTask = task => ask({ title: "Remove this task?", text: task.objective, button: "Remove", fields: [],
   send: () => api(inFolder(`tasks/${task.id}/remove`), {}) });
 
-const replan = project => ask({ title: "Let an AI make a new plan?", button: "Make a new plan",
+const replan = (project, wish) => ask({ title: "Let an AI make a new plan?", button: "Make a new plan",
   text: "It replaces all tasks that are not done, and drops the work on them so far. Accepted work stays. Until the new plan is there, no other task starts.",
-  fields: [{ name: "wish", label: "What should be different?", type: "textarea", required: true,
+  fields: [{ name: "wish", label: "What should be different?", type: "textarea", required: true, value: wish,
     help: "It goes to the AI services, so leave out anything secret." }],
   send: values => api(inFolder(`projects/${project.id}/replan`), values) });
 
@@ -274,13 +297,15 @@ function projectPage(project) {
   const numbers = new Map(work.map((task, index) => [task.id, index + 1]));
   const names = new Map([...numbers].map(([id, number]) => [id, `Task ${number}`]));
   for (const { id, objective } of project.removed ?? []) names.set(id, `Earlier task “${short(objective, 40)}”`);
-  const done = work.filter(task => task.state === "COMMITTED").length, finished = !planning && work.length > 0 && done === work.length;
+  for (const { id, kind, acceptance } of project.tasks) if (kind === "goal") names.set(id, acceptance ? "Last check" : "Your request");
+  const done = work.filter(task => task.state === "COMMITTED").length, complete = !planning && work.length > 0 && done === work.length, finished = complete && !project.goal_open;
+  const judging = project.tasks.find(task => task.kind === "goal" && task.state !== "ACCEPTED");
   const active = isActive(project), stuck = project.tasks.filter(task => task.state === "NEEDS_REVIEW");
   const inFlight = active && project.tasks.some(task => ACTIVE.includes(task.state));
   const mine = project.tasks.filter(task => task.state === "MANUAL");
   const held = new Set([...stuck, ...mine].map(task => task.id));  // These, and all that need them, cannot go on.
   for (const task of work) if (planning && held.has(planning.id) && task.state !== "COMMITTED" || task.needs.some(id => held.has(id))) held.add(task.id);
-  const over = !active && project.tasks.every(task => held.has(task.id) || ["COMMITTED", "ACCEPTED"].includes(task.state));
+  const over = !active && (!project.goal_open || stuck.length > 0) && project.tasks.every(task => held.has(task.id) || ["COMMITTED", "ACCEPTED"].includes(task.state));
   let status = "Not running";
   if (finished) status = "Finished";
   else if (over) status = mine.length ? "Waiting for your answer" : "Stopped";
@@ -300,14 +325,19 @@ function projectPage(project) {
     stuck.length > 0 && el("p", { className: "note" }, project.replanning ? stuck.includes(planning)
       ? "No usable new plan came back after several tries. Try again, or keep the old plan." : "A new plan is on its way for the tasks that are not done."
       : stuck.some(task => task.kind === "plan") ? "No usable plan came back after several tries. Try again, or create a new project with a clearer goal or your own steps."
+      : stuck.includes(judging) ? project.goal_check ? "All tasks are done, but the result still lacks something you asked for. Read below what it is, then decide."
+        : "All tasks are done, but no AI could compare the result with your request. Try again, or finish without this."
       : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down, then ${project.coding ? "use your own AI chat, or " : ""}try again${project.coding ? " with a hint" : ""}. The accepted work is kept.`),
     work.length > 1 && el("section", {}, el("h2", {}, "Order of the tasks"), graph(work, project, numbers)),
     el("section", {}, el("h2", {}, "Tasks"), el("ol", { className: "rows" },
-      planning && taskRow(planning, project, numbers),
-      work.map(task => taskRow(task, project, numbers, work))),
+      judging && !judging.acceptance && taskRow(judging, project, numbers), planning && taskRow(planning, project, numbers),
+      work.map(task => taskRow(task, project, numbers, work)), judging?.acceptance && taskRow(judging, project, numbers)),
       project.coding && work.length > 0 && !planning && el("div", { className: "buttons" },
         el("button", { type: "button", className: "action plain", dataset: { key: "add" }, onclick: () => editTask(project, work, numbers) }, "Add a task"),
-        el("button", { type: "button", className: "action plain", dataset: { key: "replan" }, onclick: () => replan(project) }, finished ? "Plan more work with an AI" : "Let an AI plan the rest again"))),
+        el("button", { type: "button", className: "action plain", dataset: { key: "replan" }, onclick: () => replan(project) }, complete ? "Plan more work with an AI" : "Let an AI plan the rest again"))),
+    project.goal_check ? goalCheck(project.goal_check, !complete) : project.expected && el("section", {}, el("h2", {}, "How your request was understood"),
+      el("ul", { className: "points" }, project.expected.map(item => el("li", {}, item))),
+      el("small", {}, "The finished result is compared with this. Is something wrong or missing? Say so with “Let an AI plan the rest again”.")),
     planStory(project),
     done > 0 && el("section", {}, el("h2", {}, "Accepted work"),
       el("p", {}, project.merged ? "It is in your files." : "Your own files are unchanged. Read the result before you take it over."),
@@ -315,7 +345,7 @@ function projectPage(project) {
         el("button", { type: "button", className: "action plain", dataset: { key: "read" }, onclick: () => showChanges(project).catch(fail) }, "Read the changes"),
         !project.merged && el("button", { type: "button", className: "action plain", dataset: { key: "merge" }, onclick: () => ask({
           title: "Put the result into your files?", fields: [], button: "Put into my files",
-          text: `${finished ? "" : "Not all tasks are done yet. "}This merges the accepted work into the current branch of the folder. Passing tests do not prove that it is right, so read it first.`,
+          text: `${finished ? "" : complete ? "The result was not found to do all that you asked for yet. " : "Not all tasks are done yet. "}This merges the accepted work into the current branch of the folder. Passing tests do not prove that it is right, so read it first.`,
           send: () => api(inFolder(`projects/${project.id}/merge`), {}) }) }, "Put into my files")),
       el("small", {}, "With Git: ", el("code", {}, `git merge ${project.ref}`),
         " (unlike the button, this replaces ignored files of the same name without asking)")),
@@ -608,7 +638,7 @@ async function useChat(task, project) {
 const link = (address, text) => el("a", { href: address, target: "_blank", rel: "noopener noreferrer" }, text);
 
 function retry(task, project) {
-  ask({ title: "Try this task again", text: task.kind === "plan" ? "Split the goal into tasks" : task.objective, button: "Try again",
+  ask({ title: "Try this task again", text: task.kind === "goal" ? "Compare the whole result with your request" : task.kind === "plan" ? "Split the goal into tasks" : task.objective, button: "Try again",
     fields: project.coding ? [{ name: "hint", label: "Hint for the AI", type: "textarea",
       help: "Say what went wrong or how to do it. It goes to the AI services, so leave out anything secret." }] : [],
     send: values => api(inFolder(`tasks/${task.id}/retry`), values) });

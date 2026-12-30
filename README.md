@@ -108,6 +108,18 @@ proposals without the names of their authors. If there is no other model left, o
   decision, the first proposal becomes the plan.
 - Whether the plans get better was not measured.
 
+#### The result is compared with your request
+
+Reviews look at one task at a time, and a planner can make a request smaller than it was. So in projects that an AI plans,
+and where a second model has to approve each change:
+
+- Before the plan, one AI writes down what your request means, as things that you can see or do. It sees no code. The
+  page shows this list under "How your request was understood", and the planner has to cover all of it.
+- When all tasks are done, an AI that did not write the work, if there is one, compares the result with that list, point by point.
+- What is missing goes back to the planner, up to two times in a row. After that the project stops and you decide:
+  "Let an AI plan what is missing", "It is fine like this", or add a task yourself. On the command line these are `replan`, `keep-plan` and `add`.
+- This costs at least two more requests for each project. The AI reads the code and does not run it, so it can be wrong. Try the result yourself.
+
 #### Change the plan on the way
 
 In projects that change code you can change everything that is not done yet. Accepted work always stays.

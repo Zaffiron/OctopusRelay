@@ -432,7 +432,8 @@ class CodingTests(CodingCase):
         cli("plan", "Say hello", "--routing", "zero-cost", "--check", "grep hello relaymind-simulated.txt",
             "--allow", "relaymind-simulated.txt")
         result = cli("run", "1", "--simulate-providers")
-        self.assertEqual([task["state"] for task in result["tasks"]], ["ACCEPTED", "COMMITTED"])
+        self.assertEqual([task["state"] for task in result["tasks"]], ["ACCEPTED", "ACCEPTED", "COMMITTED", "ACCEPTED"])
+        self.assertTrue(result["goal_check"]["requirements"][0]["met"])
         self.assertEqual(result["coding"]["allowed"], ["relaymind-simulated.txt"])
         with self.assertRaises(subprocess.CalledProcessError):
             subprocess.run([sys.executable, "-m", "relaymind", "--repo", self.repo, "plan", "x", "--edit-tests"],
