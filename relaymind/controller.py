@@ -36,7 +36,8 @@ CODE_PLAN_RULES = (
     "and it still works from beginning to end. A small goal needs one to three tasks. Do not plan tasks that only make "
     "a package, data classes, helpers or a part that nothing uses yet. If the goal is something to start, name the "
     "file that starts it in the first task, and write each \"acceptance\" as what happens when the user starts it and "
-    "what they enter.",
+    "what they enter. Unless the goal says otherwise, a program in a terminal reads whole typed lines and not single keys "
+    "such as arrows: the result is tried out by typing.",
 )
 
 

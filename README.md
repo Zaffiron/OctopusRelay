@@ -115,6 +115,7 @@ and where a second model has to approve each change:
 
 - Before the plan, one AI writes down what your request means, as things that you can see or do. It sees no code. The
   page shows this list under "How your request was understood". The planner has to cover all of it, and whoever writes code sees it.
+- If your goal calls itself tiny, small, little or minimal, Relay joins the steps of the first plan into one task, unless they are too long for that.
 - When all tasks are done, Relay starts the result in the sandbox, without network. An AI says how: once like a user who knows
   what they do, once like one who does not think, and once with wrong entries.
 - A game or quiz is also played 30 times with random entries, for up to a minute. If players who do not think win

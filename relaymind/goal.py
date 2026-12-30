@@ -65,6 +65,7 @@ HARD = "Nobody won a single game, however it was played. Make the opponents weak
 STURDY = "No entry breaks the program."
 BROKE = "Some entries break the program. It has to say what is possible, and go on."
 CONTEST_RULE = """\
+A person plays this, by typing. A simulation or a function that decides for the player is no game, only a help for a test.
 In the end it is started and played many times: with random entries, with the same entry over and over, and with wrong ones.
 - Most games with random entries have to be lost, and so has the one with the same entry over and over. Whoever looks at what
   is shown and chooses well has to win most games. So the player decides something on every turn, the choices have different
