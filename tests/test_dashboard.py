@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from relaymind.controller import controller
-from relaymind.dashboard import Dashboard, code_from_running, open_app, provider_list
+from relaymind.dashboard import Dashboard, ask_running, open_app, provider_list, stop_running
 from relaymind.folders import _as_shown, browse, open_folder
 from relaymind.providers import PolicyEvidence, ProviderError, Quota
 from relaymind.repository import Repository
@@ -393,35 +393,74 @@ class AppTests(DashboardCase):
             self.assertEqual(((root / name).read_text(), (root / "other.md").read_text()), ("first\n", "committed"))
             self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
 
-    def test_double_click_starts_once_and_shows_it_again(self):
-        shown, pages = threading.Semaphore(0), []
+    def test_double_click_again_restarts_and_goes_on_with_what_ran(self):
+        shown, pages, servers, said = threading.Semaphore(0), [], [], []
+        asked, answer = threading.Semaphore(0), threading.Event()
+        self.addCleanup(answer.set)
+
+        def slow():
+            asked.release()
+            answer.wait(20)
 
         def show(port, code):
             pages.append((port, code))
             shown.release()
             return True
 
-        self.assertIsNone(code_from_running(self.settings))
-        self.settings.remember_folders([Path(self.repo), self.home / "deleted"])
-        servers, original = [], Dashboard.serve_forever
-        with patch("builtins.print"), patch("relaymind.dashboard.Dashboard.serve_forever", autospec=True,
-                                             side_effect=lambda server: servers.append(server) or original(server, .02)):
+        def start():
             thread = threading.Thread(target=open_app, args=(self.settings,), kwargs={"port": 0, "parallel": 1, "show": show}, daemon=True)
             thread.start()
             self.assertTrue(shown.acquire(timeout=10))
-            self.until(lambda: servers)
-            open_app(self.settings, port=0, parallel=1, show=show)
-        self.server = servers[0]
-        self.addCleanup(self.server.shutdown)
-        self.assertEqual(len(servers), 1)
-        self.assertEqual([port for port, _ in pages], [self.server.server_port] * 2)
+            self.server = self.until(lambda: len(servers) == len(pages) and servers[-1])
+            self.addCleanup(self.server.shutdown)
+            return thread
+
+        self.assertIsNone(ask_running(self.settings, "code"))
+        self.settings.remember_folders([self.home / "deleted", Path(self.repo)])
+        for step in ("first", "second"):
+            self.plan(step)
+        routes, original = [self.route("one", ScriptedAdapter(slow, slow, slow))], Dashboard.serve_forever
+        with patch("builtins.print", side_effect=lambda text, **_: said.append(text)), \
+                patch.object(Settings, "routes", return_value=routes), \
+                patch("relaymind.dashboard.Dashboard.serve_forever", autospec=True,
+                      side_effect=lambda server: servers.append(server) or original(server, .02)):
+            old = start()
+            self.ask("POST", "/api/folders/0/projects/1/run", {})
+            self.assertTrue(asked.acquire(timeout=10))
+            self.ask("POST", "/api/folders/0/projects/2/run", {})
+            self.ask("POST", "/api/folders/0/projects/2/pause", {})
+            start()
+            old.join(10)
+            self.assertFalse(old.is_alive())
+            self.assertIn("Octopus Relay was started again in another window. This one is done.", said)
+            self.assertNotIn("Please close its window. This one goes on by itself then.", said)
+            self.assertIsNot(servers[0], servers[1])
+            self.assertTrue(self.project(1)["running"])
+            self.assertEqual((self.project(2)["running"], self.project(2)["paused"]), (False, 1))
+            answer.set()
+            self.until(lambda: self.project(1)["tasks"][0]["state"] == "COMMITTED" and not self.project(1)["running"])
         self.assertEqual((self.settings.directory / "running.json").stat().st_mode & 0o777, 0o600)
-        for _, code in pages:
-            self.assertNotEqual(code, self.server.key)
-            self.assertEqual(self.ask("POST", "/api/enter", {"code": code}, Authorization=""), {"key": self.server.key})
-            self.assertIn("already used", self.ask("POST", "/api/enter", {"code": code}, Authorization="", status=400)["error"])
-        self.ask("POST", "/api/code", {}, Authorization="", status=401)
+        self.assertEqual(pages[1][0], self.server.server_port)
+        code = pages[1][1]
+        self.assertNotEqual(code, self.server.key)
+        self.assertEqual(self.ask("POST", "/api/enter", {"code": code}, Authorization=""), {"key": self.server.key})
+        self.assertIn("already used", self.ask("POST", "/api/enter", {"code": code}, Authorization="", status=400)["error"])
+        for path in ("code", "stop"):
+            self.ask("POST", f"/api/{path}", {}, Authorization="", status=401)
         self.assertEqual([folder["path"] for folder in self.ask("GET", "/api/state")["folders"]], [self.repo])
+
+    def test_an_earlier_version_is_waited_for(self):
+        server, said = self.begin(), []
+        self.settings.started(server.server_port, server.key)
+
+        def say(text, **_):
+            said.append(text)
+            if "close its window" in text:
+                threading.Thread(target=lambda: (server.shutdown(), server.server_close())).start()
+
+        with patch.object(Dashboard, "stop", side_effect=ValueError("Not found")), patch("builtins.print", side_effect=say):
+            self.assertEqual(stop_running(self.settings), [])
+        self.assertEqual(len(said), 2)
 
     def test_the_file_to_double_click(self):
         root = Path(__file__).parents[1]

@@ -38,7 +38,8 @@ stored in plaintext and committed to Git.
 | Linux | `Octopus Relay.command`, with "Run as a program" in its menu | |
 
 It opens a page in your browser. Keep the other window open while you use it. On Ubuntu and Debian, also
-inside WSL, it offers to install missing programs. Double-clicking again shows the page that is already open.
+inside WSL, it offers to install missing programs. Double-clicking again restarts it:
+the old window ends, accepted work stays, and projects that were running go on.
 The window shows each step with its time, everything that Linux and the installer say, and what went wrong if something does.
 Only the Linux start was tested, so tell us if another one fails.
 
