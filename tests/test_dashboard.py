@@ -426,8 +426,11 @@ class AppTests(DashboardCase):
         windows = (root / "Octopus Relay.bat").read_bytes().decode()
         self.assertEqual(windows.count("\r\n"), windows.count("\n"))
         # Whatever wsl.exe says or asks must be visible, and its error -1 must not pass for success.
-        self.assertNotRegex(windows, r">|\nif errorlevel")
-        self.assertEqual(set(re.findall(r"goto (\w+)", windows)), set(re.findall(r"\n:(\w+)", windows)))
+        self.assertNotRegex(windows.replace("pause >nul", ""), r">|\nif errorlevel")
+        self.assertRegex(windows, r"\nwsl.exe --install -d Ubuntu")  # Missing Linux is installed, not only explained.
+        # A key press must never close the window under a text that promises to continue.
+        self.assertEqual(len(re.findall(r"\npause", windows)), len(re.findall(r"echo Press any key to close this window.\r\npause >nul", windows)))
+        self.assertEqual(set(re.findall(r"goto (\w+)", windows)) - set(re.findall(r"\n:(\w+)", windows)), set())
         for name in ("start.sh", "Octopus Relay.command"):
             self.assertTrue(os.access(root / name, os.X_OK))
             self.assertNotIn(b"\r", (root / name).read_bytes())
