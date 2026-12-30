@@ -30,7 +30,9 @@ LIMITS = sandbox.Limits(seconds=30)
 def start(app):
     """Store a new comparison of every route that may answer now. Return its project."""
     now = app.router.clock()
-    routes = [route.key for route in app.router.routes if policy_rejection(route, Request("", "public"), now) is None]
+    kinds = {route.key: [kind for kind in ("code", "review") if policy_rejection(route, Request("", "public", kind), now) is None]
+             for route in app.router.routes}
+    routes = [key for key, able in kinds.items() if able]
     if not routes:
         raise ValueError("No AI service is ready to be compared")
     with transaction(app.db):
@@ -42,7 +44,7 @@ def start(app):
         app.db.executemany(
             "INSERT INTO tasks(project,objective,acceptance,kind) VALUES(?,?,?,'exercise')",
             [(pid, exercise.task, json.dumps({"exercise": asdict(exercise), "route": route}))
-             for exercise in EXERCISES.values() for route in routes])
+             for exercise in EXERCISES.values() for route in routes if exercise.kind in kinds[route]])
         event(app.db, pid, "COMPARISON_STARTED", routes=routes)
     return pid
 

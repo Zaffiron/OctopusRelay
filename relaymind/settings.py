@@ -14,7 +14,7 @@ from .cloud_config import KEY_NAMES, read_entries, routes_from
 from .routing import Router
 
 ENTRY_FIELDS = {"provider", "account", "model", "endpoint", "port", "priority", "pricing", "privacy", "context_bytes",
-                "token_limits", "quotas", "plan_format", "enabled"}
+                "token_limits", "quotas", "plan_format", "enabled", "only_reviews"}
 
 
 def default_directory():

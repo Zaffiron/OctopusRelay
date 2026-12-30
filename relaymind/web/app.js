@@ -64,7 +64,7 @@ function when(seconds) {
 
 // Reasons are codes in the database, such as "quota_exhausted". Those without a sentence here are shown as words.
 const REASONS = {
-  disabled: "no API key was found", free_route_unverified: "the review of its free plan is missing or has expired",
+  disabled: "no API key was found", only_reviews: "it only reviews", free_route_unverified: "the review of its free plan is missing or has expired",
   privacy_unverified: "the review of its privacy terms is missing or has expired", cooldown: "it is taking a break",
   answering_another_task: "it is answering another task",
   attempted_this_run: "it already failed in this run", quota_exhausted: "its quota is used up",
@@ -424,6 +424,7 @@ function providerCard(route) {
           : privacy.retention_days === 0 ? "stores nothing" : `stores it for ${count(privacy.retention_days, "day")}`].join(", ")),
         el("dt", {}, "Reviewed"), el("dd", {}, privacy.reference)],
       route.review_ends && [el("dt", {}, "Review ends"), el("dd", {}, when(route.review_ends))],
+      route.only_reviews && [el("dt", {}, "Its work"), el("dd", {}, "only reviews")],
       el("dt", {}, "Priority"), el("dd", {}, String(route.priority))),
     el("div", { className: "buttons" },
       server?.state === "stopped" && server.can_start && el("button", { type: "button", className: "action plain", dataset: { key: `start-${route.key}` },
@@ -461,7 +462,7 @@ const RESULTS = { right_verdict: "judged correctly", missed_fault: "missed the f
   passed: "solved", failed: "wrong result", timeout: "took too long", memory: "used too much memory" };
 
 /** A cell for each score, such as "5 of 6". Until all are done, it says how many were asked. */
-const score = ({ solved, done, all }) => done ? `${solved} of ${done}${done < all ? " so far" : ""}` : "None yet";
+const score = ({ solved, done, all }) => !all ? "Not its work" : done ? `${solved} of ${done}${done < all ? " so far" : ""}` : "None yet";
 
 function comparePage(providers, comparison, record) {
   const routes = comparison?.routes ?? [], all = routes.flatMap(route => route.exercises);
@@ -469,7 +470,7 @@ function comparePage(providers, comparison, record) {
   const running = comparison?.running && !comparison.paused && !finished;
   const button = (text, onclick, key, plain) => el("button", { type: "button", className: `action${plain ? " plain" : ""}`, dataset: { key }, onclick }, text);
   const begin = () => ask({ title: "Compare the AI models?", button: "Compare them", fields: [],
-    text: "Each AI service that is ready gets the same 12 small exercises: 6 to write code and 6 to review a change. That takes 12 requests of its free quota, "
+    text: "Each AI service that is ready gets the same 12 small exercises: 6 to write code and 6 to review a change. One that only reviews gets just those 6. Each exercise takes a request of its free quota, "
       + "often several minutes, and other projects in this folder may have to wait. The exercises are public and contain nothing of yours.",
     send: () => api(inFolder("comparison"), {}) });
   const again = path => event => act(event.currentTarget, inFolder(`projects/${comparison.id}/${path}`));
@@ -696,6 +697,9 @@ const LOOSE_SERVICES = ["requesty", "vaaya"];
 /** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
 const ROOM = { tokens: 150000, context: 12000, prompt: 3500, completion: 6000 };
 const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 } };
+/** Groq's free plan lets Qwen write 1,000 tokens a minute, so an answer may not be longer. That is enough for a review. */
+const ONLY_REVIEWS = v => v.provider === "groq" && /^qwen\//.test(v.model.trim());
+const REVIEWER = { ...ROOM, completion: 1000 };
 const DAY = 86400, REVIEW_DAYS = 90;
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -705,12 +709,12 @@ function editService(entry, replaces) {
   const cloud = v => v.provider !== "local", personal = v => cloud(v) && v.data !== "public";
   ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew && entry
     ? "The rest is filled in from the settings of your coder. Confirm the box below, then choose Add." : isNew
-    ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add openai/gpt-oss-120b and openai/gpt-oss-20b. For a model of another maker, which can review them, add ",
-      link("https://app.requesty.ai/sign-up", "Requesty"), " or ", link("https://vaaya.ai/free-llm-api/key", "Vaaya"), ". All are free without a card.") : undefined,
+    ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add openai/gpt-oss-120b and openai/gpt-oss-20b. To review them, add qwen/qwen3.8-27b with the same key. It is of another maker. More free services are ",
+      link("https://app.requesty.ai/sign-up", "Requesty"), " and ", link("https://vaaya.ai/free-llm-api/key", "Vaaya"), ". All are free without a card.") : undefined,
   fields: [
     { name: "provider", label: "Service", type: "select", value: old.provider ?? "groq",
       options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["requesty", "Requesty"], ["vaaya", "Vaaya"], ["local", "A model on this computer"]] },
-    { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b",
+    { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b",
       "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free"],
       help: "The exact name that the service uses. On OpenRouter and Vaaya it has to end in :free. On Requesty only google/gemma-4-31b-it is accepted." },
     { name: "endpoint", label: "OpenRouter provider", value: old.endpoint, required: true, show: v => v.provider === "openrouter",
@@ -734,7 +738,10 @@ function editService(entry, replaces) {
     { name: "subprocessors", label: "Which other companies handle it?", value: privacy.subprocessors, required: true, show: personal },
     { name: "deletion", label: "How is it deleted?", value: privacy.deletion, required: true, show: personal },
     { name: "priority", label: "Priority", type: "number", value: old.priority ?? 10, required: true, advanced: true,
-      help: "Higher numbers are used first. Give the stronger model a lower one, so that it usually reviews. The model on Requesty is weak at long code, so give it 5." },
+      help: "Higher numbers are used first. Give the stronger model a lower one, so that it usually reviews. One that only reviews can have a high one, to review first. The model on Requesty is weak at long code, so give it 5." },
+    { name: "work", label: "What may it do?", type: "select", value: isNew ? "" : old.only_reviews ? "reviews" : "all", advanced: true,
+      options: [...(isNew ? [["", "Choose for me"]] : []), ["all", "Everything"], ["reviews", "Only review the changes of other models"]],
+      help: "For a model that judges well, but may only give short answers." },
     { name: "account", label: "Name of the account", value: old.account ?? "main", required: true, advanced: true,
       help: "Any short name without spaces. Use the same one for every model of a service." },
     { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit ?? 20, required: true, advanced: true, show: cloud },
@@ -751,11 +758,13 @@ function editService(entry, replaces) {
     if (!isNew && !renewed && v.provider !== old.provider) throw new Error("Confirm the terms of the new service");
     const review = (part, text) => renewed ? { reference: text, valid_until: until }
       : { reference: old[part].reference, valid_until: old[part].valid_until };
-    const room = name => v[name] || (ROOMS[v.provider] ?? ROOM)[name];  // An empty number is NaN.
+    const onlyReviews = v.work ? v.work === "reviews" : ONLY_REVIEWS(v);
+    const room = name => v[name] || (ONLY_REVIEWS(v) ? REVIEWER : ROOMS[v.provider] ?? ROOM)[name];  // An empty number is NaN.
     const window = (name, seconds) => quotas[name]?.window_seconds ?? seconds;
     return api("services", { replaces, key: v.key || undefined, entry: {
       provider: v.provider, account: v.account, model: v.model.trim(), priority: v.priority,
       ...(v.provider === "openrouter" ? { endpoint: v.endpoint.trim() } : {}), ...(v.provider === "local" ? { port: v.port } : {}),
+      ...(onlyReviews ? { only_reviews: true } : {}),
       enabled: old.enabled ?? true, plan_format: v.format || (LOOSE_FORMAT.test(v.model) || LOOSE_SERVICES.includes(v.provider) ? "json_object" : "json_schema"),
       context_bytes: room("context"), token_limits: { prompt: room("prompt"), completion: room("completion") },
       // Nobody limits a model on this computer. The router wants a number of requests all the same.

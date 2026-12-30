@@ -437,6 +437,14 @@ Replace them only after verifying the actual route. To configure Groq, use
 - Groq has no request-level zero-price setting. The API key must belong to the
   reviewed organization with provider-enforced free-only access. Remove the
   route if that organization's billing changes. Compound models are excluded.
+- `qwen/qwen3.8-27b` is free on Groq with the same key, and of another maker than the GPT models. Groq's free plan lets it write only
+  1,000 tokens a minute (seen in its refusals on 2026-12-30, and not on its page of limits), so it may answer with at most that much. That is too little for
+  most changes and enough for a review. So give it `"only_reviews": true` and `completion` 1000. The page does both by itself.
+  Relay tells it to think a little. Tried live with the 6 review exercises: 5 right, and 1 answer contradicted itself, which counts as
+  unreadable and is asked again. With `json_object` it was 4, and 2 answers were not valid JSON. Without thinking it approved all 3 planted faults.
+  As a writer, without thinking, it solved 3 of 6. It manages about one review a minute and 100 requests a day. Groq calls it a preview, so it can disappear.
+- `"only_reviews": true` keeps any route for reviews: it never plans or writes. On the page this is "What may it do?" under
+  More settings. A project then still needs another model that writes. A model whose review was unreadable gets the next try only if no other can take it.
 - OpenRouter requires an exact `:free` model, one reviewed downstream slug,
   zero price caps, collection denied and zero data retention. Verify that the
   reviewed account has paid add-ons disabled. An unexpected model or cost

@@ -93,6 +93,7 @@ class Route:
     enabled: bool = False
     priority: int = 0
     context_bytes: int = 4096
+    only_reviews: bool = False  # For a model that judges well, but may not answer at the length of a change.
 
     @property
     def key(self):
@@ -102,6 +103,8 @@ class Route:
 def policy_rejection(route, request, now):
     if route.enabled is not True:
         return "disabled"
+    if route.only_reviews and request.kind != "review":
+        return "only_reviews"
     if (route.paid_fallback is not False or route.model not in route.free_models
             or not route.pricing_reference.strip() or not now < route.free_until):
         return "free_route_unverified"

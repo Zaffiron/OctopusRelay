@@ -313,6 +313,17 @@ class CloudAdapterTests(unittest.TestCase):
             route.adapter.invoke(route.model, Request("task", "public", "code"))
         self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, 30))
 
+    def test_qwen_thinks_a_little_and_a_route_can_be_kept_for_reviews(self):
+        qwen, other = self.routes({**self.groq, "model": "qwen/qwen3.8-27b", "only_reviews": True}, self.groq)
+        self.assertEqual((qwen.only_reviews, other.only_reviews), (True, False))
+        for route, expected in ((qwen, ("low", "hidden")), (other, (None, None))):
+            with patch("urllib.request.OpenerDirector.open", return_value=self.complete(route.model, content="{}")) as send:
+                route.adapter.invoke(route.model, Request("task", "public", "review"))
+            payload = json.loads(send.call_args.args[0].data)
+            self.assertEqual((payload.get("reasoning_effort"), payload.get("reasoning_format")), expected)
+        with self.assertRaisesRegex(ValueError, "only_reviews"):
+            self.routes({**self.groq, "only_reviews": "yes"})
+
     def test_two_groq_models_but_one_openrouter_model(self):
         self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)
         with self.assertRaisesRegex(ValueError, "one OpenRouter route"):
