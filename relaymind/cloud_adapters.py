@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .changes import CODE_MESSAGE, CODE_SCHEMA
+from .local_server import LocalOpener
 from .providers import ProviderError, Result, RouteSafetyError
 from .review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from .supervisor import PLAN_MESSAGE, PLAN_SCHEMA
@@ -62,6 +63,8 @@ def retry_after(value, now):
 
 class ChatAdapter:
     completion_limit_field = "max_completion_tokens"
+    # The HTTP status and error code by which a service says that the model's JSON was wrong or cut off.
+    invalid_answer = None
     timeouts = {"work": 30, "plan": 30, **TIMEOUT_SECONDS}
 
     def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit,
@@ -86,7 +89,12 @@ class ChatAdapter:
         return retry_after(headers.get("Retry-After"), now) if headers else None
 
     def _is_invalid_answer(self, error):
-        return False
+        if not self.invalid_answer or error.code != self.invalid_answer[0]:
+            return False
+        try:
+            return json.loads(error.read(MAX_RESPONSE_BYTES))["error"]["code"] == self.invalid_answer[1]
+        except (OSError, HTTPException, ValueError, RecursionError, KeyError, TypeError):
+            return False
 
     def _options(self):
         return {}
@@ -176,15 +184,7 @@ class ChatAdapter:
 
 class GroqAdapter(ChatAdapter):
     url = "https://api.groq.com/openai/v1/chat/completions"
-
-    def _is_invalid_answer(self, error):
-        # Groq answers 400 when the model's JSON is wrong or cut off by the completion limit.
-        if error.code != 400:
-            return False
-        try:
-            return json.loads(error.read(MAX_RESPONSE_BYTES))["error"]["code"] == "json_validate_failed"
-        except (OSError, HTTPException, ValueError, RecursionError, KeyError, TypeError):
-            return False
+    invalid_answer = (400, "json_validate_failed")
 
 
 class OpenRouterAdapter(ChatAdapter):
@@ -235,9 +235,10 @@ class OpenRouterAdapter(ChatAdapter):
 
 
 class LocalAdapter(ChatAdapter):
-    """A model server on this computer that speaks the same protocol, such as llama.cpp or Ollama."""
+    """A model server on this computer that speaks the same protocol, such as PolyStrata, llama.cpp or Ollama."""
 
     completion_limit_field = "max_tokens"
+    invalid_answer = (502, "structured_output_failed")  # PolyStrata's.
     # Without a graphics card, a long answer takes many minutes.
     timeouts = dict.fromkeys(("work", "plan", "code", "review"), 1800)
 
@@ -245,4 +246,4 @@ class LocalAdapter(ChatAdapter):
         super().__init__(**kwargs)
         self.url = f"http://127.0.0.1:{port}/v1/chat/completions"
         # Never through a proxy: that would send the request to another computer.
-        self._opener = build_opener(ProxyHandler({}), RejectRedirects())
+        self._opener = LocalOpener(build_opener(ProxyHandler({}), RejectRedirects()))
