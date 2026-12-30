@@ -389,14 +389,14 @@ function projectButtons({ projects }) {
 
 /** The free services by the most that their terms allow them to see: id, name, where to get a key, and what to know first. */
 const TIERS = [
-  { level: "private", name: "For private and public projects", about: "They promise not to sell your data and not to train on it.", services: [
+  { level: "private", name: "Private", about: "They promise not to sell your data and not to train on it. They can work on public projects too.", services: [
     ["groq", "Groq", "https://console.groq.com/keys"], ["openrouter", "OpenRouter", "https://openrouter.ai/settings/keys"],
     ["requesty", "Requesty", "https://app.requesty.ai/sign-up"], ["vaaya", "Vaaya", "https://vaaya.ai/free-llm-api/key", "needs a GitHub account that is 90 days old"],
     ["munito", "Munito", "https://console.munito.ai/keys", "in Europe, needs a phone number"],
     ["local", "A model on this computer", "", "nothing leaves it"]] },
-  { level: "public", name: "For public projects, never sold", about: "They promise not to sell your data, but may train on it.", services: [
+  { level: "public", name: "Public, never sold", about: "They promise not to sell your data, but may train on it.", services: [
     ["gemini", "Google Gemini", "https://aistudio.google.com/api-keys"]] },
-  { level: "open", name: "For public projects that may be sold", about: "They do not promise that they never sell what they get.", services: [
+  { level: "open", name: "Public, may be sold", about: "They do not promise that they never sell what they get.", services: [
     ["zai", "Z.ai", "https://z.ai/manage-apikey/apikey-list"], ["kilo", "Kilo", "https://app.kilo.ai/profile"], ["zro", "Zro", "https://zro.moonmath.ai"]] },
 ];
 

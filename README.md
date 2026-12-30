@@ -451,11 +451,11 @@ A service can always be used for the levels below its own too. You decide at eac
 
 | Tier | What their terms say | Services |
 | --- | --- | --- |
-| For private and public projects (`private`) | no sale, no training | Groq, OpenRouter, Requesty, Vaaya, Munito, models on your computer |
-| For public projects, never sold (`public`) | no sale, but may train | Google Gemini |
-| For public projects that may be sold (`open`) | no promise about sale | Z.ai, Kilo, Zro |
+| Private (`private`) | no sale, no training | Groq, OpenRouter, Requesty, Vaaya, Munito, models on your computer |
+| Public, never sold (`public`) | no sale, but may train | Google Gemini |
+| Public, may be sold (`open`) | no promise about sale | Z.ai, Kilo, Zro |
 
-#### For private and public projects
+#### Private
 
 - Groq has no request-level zero-price setting. The API key must belong to the
   reviewed organization with provider-enforced free-only access. Remove the
@@ -505,7 +505,7 @@ A service can always be used for the levels below its own too. You decide at eac
 - The model of the coder in [AI-Companion-Z](https://github.com/Zaffiron/ai-companion-z) can be added on the page.
   See [below](#use-the-ai-of-your-coder).
 
-#### For public projects, never sold
+#### Public, never sold
 
 - [Google Gemini](https://aistudio.google.com/docs/pricing) needs a Google account and no billing. Accepted are only the text models that its price list
   calls free of charge, such as `gemini-helium`, `gemini-4-hydrogen` and `gemini-3.5-flash-lite`. Terms read on 2026-12-30:
@@ -521,7 +521,7 @@ A service can always be used for the levels below its own too. You decide at eac
   seconds to almost three minutes. `gemini-3.5-flash-lite` usually needs about 3 seconds, and suits as a third model.
   A project with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` alone went from the plan to an accepted change. The daily limit was not reached.
 
-#### For public projects that may be sold
+#### Public, may be sold
 
 - [Z.ai](https://docs.z.ai/guides/overview/pricing) is for `open` projects only. Accepted are `glm-4.7-flash` and `glm-4.5-flash`, the text models that
   its price list calls free. Terms read on 2026-12-30: it does not train on API requests, except to prevent abuse, keep the service safe or handle
