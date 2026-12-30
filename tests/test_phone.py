@@ -26,11 +26,21 @@ status, rules = json.loads((home / "status").read_text()), home / "rules"
 if sys.argv[1] == "status": print(json.dumps(status))
 elif sys.argv[1:3] == ["serve", "status"]: print(rules.read_text() if rules.exists() else "{}")
 elif (home / "refuses").exists(): sys.exit("Access denied: serve config denied")
-elif sys.argv[-1] == "off": rules.unlink()
 else:
-    port = next(a.split("=")[1] for a in sys.argv if a.startswith("--http="))
-    rules.write_text(json.dumps({"TCP": {port: {"HTTP": True}}, "Web": {
-        status["Self"]["DNSName"][:-1] + ":" + port: {"Handlers": {"/": {"Proxy": sys.argv[-1]}}}}}))
+    options = dict(a[2:].split("=") for a in sys.argv if a.startswith("--") and "=" in a)
+    port, path, served = options["http"], options.get("set-path"), json.loads(rules.read_text()) if rules.exists() else {}
+    host = status["Self"]["DNSName"][:-1] + ":" + port
+    handlers = served.get("Web", {}).get(host, {}).get("Handlers", {})
+    if sys.argv[-1] == "off":
+        if (path or "/") not in handlers: sys.exit("error: failed to remove web serve: handler does not exist")
+        # Without a path, the real one removes all of them.
+        for gone in [path] if path else list(handlers): del handlers[gone]
+        if not handlers: del served["Web"][host], served["TCP"][port]
+    else:
+        served.setdefault("TCP", {})[port] = {"HTTP": True}
+        served.setdefault("Web", {}).setdefault(host, {"Handlers": {}})["Handlers"][path or "/"] = {"Proxy": sys.argv[-1]}
+    rules.write_text(json.dumps(served))
+    if (home / "fails-late").exists(): sys.exit("timeout")
 """
 
 
@@ -51,6 +61,20 @@ class PhoneCase(AppCase):
     def away(self, method, path, body=None, key="", host=f"pc:{phone.PORT}", **options):
         return self.ask(method, path, body, Host=host, Authorization=f"Bearer {key}", **options)
 
+    def rules(self):
+        """What Tailscale serves: {port: {path: target}}."""
+        path = self.tools / "rules"
+        served = json.loads(path.read_text()) if path.exists() else {}
+        return {int(host.rsplit(":")[-1]): {mount: rule.get("Proxy") for mount, rule in web["Handlers"].items()}
+                for host, web in served.get("Web", {}).items()}
+
+    def serve(self, target, port=8765, path="/"):
+        """The person changes the rules without this app."""
+        subprocess.run([self.tools / "tailscale", "serve", "--bg", f"--http={port}", f"--set-path={path}", target], check=True)
+
+    def saved(self):
+        return json.loads((self.settings.directory / "phone.json").read_text())
+
     def pair(self, name="My phone"):
         code = self.ask("POST", "/api/phone/code", {})["code"]
         return self.away("POST", "/api/approve", {"code": f"{code[:4]} {code[4:]}", "name": name})["key"]
@@ -63,8 +87,8 @@ class PhoneTests(PhoneCase):
         self.away("GET", "/", status=403)
         self.assertIn("first", self.ask("POST", "/api/phone/code", {}, status=400)["error"])
         self.assertEqual(self.ask("POST", "/api/phone/on", {})["addresses"], ["http://pc:8765", f"http://{NAME}:8765"])
-        self.assertEqual((self.tools / "calls").read_text().splitlines()[-1],
-                         f"serve --bg --yes --http=8765 http://localhost:{self.server.server_port}")
+        self.assertEqual((self.tools / "calls").read_text().splitlines()[-2],
+                         f"serve --bg --yes --http=8765 --set-path=/ http://localhost:{self.server.server_port}")
         self.away("GET", "/")  # The page itself holds nothing private.
         self.away("GET", "/api/state", status=401)
         self.assertIn("No code", self.away("POST", "/api/approve", {"code": ""}, status=400)["error"])
@@ -151,7 +175,7 @@ class PhoneTests(PhoneCase):
         self.assertIn(f"localhost:{self.server.server_port}", (self.tools / "rules").read_text())
         self.away("GET", "/api/state", key=key)
         self.ask("POST", "/api/phone/off", {})
-        self.assertFalse((self.tools / "rules").exists())
+        self.assertEqual(self.rules(), {})
         self.away("GET", "/api/state", key=key, status=403)
         dashboard.reopen_phone(self.server)
         self.assertFalse(self.ask("GET", "/api/phone")["on"])
@@ -166,6 +190,157 @@ class PhoneTests(PhoneCase):
         if "Playwright is not installed" in result.stdout + result.stderr:
             self.skipTest("needs Playwright")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class OwnershipTests(PhoneCase):
+    """Relay removes and replaces only the rule that it made, as Tailscale has it now."""
+
+    def setUp(self):
+        super().setUp()
+        self.phone = phone.Phone(self.settings)
+
+    def restart(self):
+        self.phone = phone.Phone(self.settings)
+
+    def approved(self):
+        self.phone.new_code()
+        return self.phone.approve(self.phone.code, "My phone")["key"]
+
+    def test_a_rule_that_was_changed_outside_stays(self):
+        self.serve("http://localhost:4000", port=9000)
+        self.phone.turn_on(8000)
+        key = self.approved()
+        self.serve("http://localhost:3000")
+        self.phone.turn_off()
+        self.assertEqual(self.rules(), {9000: {"/": "http://localhost:4000"}, 8765: {"/": "http://localhost:3000"}})
+        self.assertEqual(self.phone.hosts(), [])
+        self.assertTrue(self.phone.knows(key))
+        self.restart()
+        self.assertTrue(self.phone.knows(key))
+        self.assertFalse(self.phone.wanted())
+        with self.assertRaisesRegex(ValueError, "something else"):
+            self.phone.turn_on(8000)
+        self.assertEqual(self.rules()[8765], {"/": "http://localhost:3000"})
+
+    def test_a_file_of_the_first_version_proves_nothing_by_itself(self):
+        for target in ("http://localhost:3000", "http://localhost:8000"):
+            with self.subTest(target):
+                self.settings.write("phone.json", {"on": True, "port": 8000})
+                self.serve(target)
+                self.restart()
+                self.phone.turn_off()
+                self.assertEqual(self.rules(), {8765: {"/": target}} if "3000" in target else {})
+        # There, "port" stayed behind after turning off. It is no claim any more.
+        self.settings.write("phone.json", {"on": False, "port": 8000})
+        self.serve("http://localhost:8000")
+        self.phone.turn_off()
+        self.assertEqual(self.rules(), {8765: {"/": "http://localhost:8000"}})
+
+    def test_other_paths_on_the_same_port_stay(self):
+        self.phone.turn_on(8000)
+        self.serve("http://localhost:3000", path="/files")
+        self.phone.turn_on(8001)
+        self.assertEqual(self.rules(), {8765: {"/": "http://localhost:8001", "/files": "http://localhost:3000"}})
+        self.phone.turn_off()
+        self.assertEqual(self.rules(), {8765: {"/files": "http://localhost:3000"}})
+
+    def test_rules_of_another_kind_are_not_ours(self):
+        ours = {"/": {"Proxy": "http://localhost:8000"}}
+        web = lambda handlers: {f"{NAME}:8765": {"Handlers": handlers}}
+        for served in ({"TCP": {"8765": {"HTTPS": True}}, "Web": web(ours)},
+                       {"TCP": {"8765": {"TCPForward": "localhost:8000"}}},
+                       {"TCP": {"8765": {"HTTP": True}}, "Web": web({"/": {**ours["/"], "AcceptAppCaps": ["example.com/cap/x"]}})},
+                       {"TCP": {"8765": {"HTTP": True}}, "Web": web({"/": {"Path": "/srv"}})},
+                       {"Foreground": {"session": {"TCP": {"8765": {"HTTP": True}}, "Web": web(ours)}}}):
+            with self.subTest(served):
+                self.settings.write("phone.json", {"on": True, "ports": [8000]})
+                (self.tools / "rules").write_text(json.dumps(served))
+                with self.assertRaisesRegex(ValueError, "something else"):
+                    self.phone.turn_on(8000)
+                self.phone.turn_off()
+                self.assertEqual(json.loads((self.tools / "rules").read_text()), served)
+
+    def test_a_rule_that_is_already_gone(self):
+        self.phone.turn_on(8000)
+        (self.tools / "rules").unlink()
+        self.phone.turn_off()
+        self.assertEqual(self.saved(), {"on": False, "ports": []})
+
+    def test_a_failed_activation_claims_nothing(self):
+        (self.tools / "refuses").touch()
+        with self.assertRaisesRegex(ValueError, "Access denied"):
+            self.phone.turn_on(8000)
+        self.assertEqual(self.saved(), {"on": False, "ports": []})
+        self.assertEqual(self.phone.hosts(), [])
+        (self.tools / "refuses").unlink()
+        self.serve("http://localhost:8000")  # Now somebody else makes such a rule.
+        self.restart()
+        self.phone.turn_off()
+        self.assertEqual(self.rules(), {8765: {"/": "http://localhost:8000"}})
+
+    def test_a_failed_activation_after_a_restart_keeps_the_old_claim(self):
+        self.phone.turn_on(8000)
+        key = self.approved()
+        (self.tools / "refuses").touch()
+        self.restart()
+        with self.assertRaisesRegex(ValueError, "Access denied"):
+            self.phone.turn_on(8001)
+        self.assertEqual(self.saved(), {"on": True, "ports": [8000]})  # The next start tries again.
+        (self.tools / "refuses").unlink()
+        self.restart()
+        self.phone.turn_on(8002)
+        self.assertEqual(self.rules(), {8765: {"/": "http://localhost:8002"}})
+        self.assertTrue(self.phone.knows(key))
+
+    def test_an_error_after_the_rule_was_changed(self):
+        (self.tools / "fails-late").touch()
+        self.phone.turn_on(8000)
+        self.assertEqual((self.rules()[8765], len(self.phone.hosts())), ({"/": "http://localhost:8000"}, 2))
+        self.phone.turn_off()
+        self.assertEqual((self.rules(), self.saved()), ({}, {"on": False, "ports": []}))
+
+    def test_an_end_in_the_middle_knows_the_old_and_the_new_rule(self):
+        for real in (8000, 8001):  # The app ended before or after Tailscale changed the rule.
+            with self.subTest(real):
+                self.settings.write("phone.json", {"on": True, "ports": [8000, 8001]})
+                self.serve(f"http://localhost:{real}")
+                self.restart()
+                self.phone.turn_on(8002)
+                self.assertEqual((self.rules()[8765], self.saved()["ports"]), ({"/": "http://localhost:8002"}, [8002]))
+
+    def test_an_activation_that_nobody_can_check_stays_noted(self):
+        real, asked = phone._rule, []
+
+        def once(name, ports):
+            asked.append(ports)
+            if len(asked) > 1:
+                raise ValueError("Tailscale did not answer")
+            return real(name, ports)
+
+        with patch.object(phone, "_rule", once), self.assertRaisesRegex(ValueError, "did not answer"):
+            self.phone.turn_on(8000)
+        self.assertEqual(self.saved(), {"on": False, "ports": [8000]})
+        self.phone.turn_off()
+        self.assertEqual(self.rules(), {})
+
+    def test_turning_off_without_tailscale_can_be_finished_later(self):
+        self.phone.turn_on(8000)
+        self.connect(state="Stopped")
+        with self.assertRaisesRegex(ValueError, "not connected"):
+            self.phone.turn_off()
+        self.assertEqual((self.phone.hosts(), self.phone.wanted()), ([], False))
+        self.connect(magic=False)
+        self.phone.turn_off()
+        self.assertEqual(self.rules(), {})
+
+    def test_a_restart_leaves_a_rule_that_was_changed_meanwhile(self):
+        self.phone.turn_on(8000)
+        self.serve("http://localhost:3000")
+        self.begin()
+        with patch.object(dashboard, "PHONE_WAITS", ()):
+            dashboard.reopen_phone(self.server)
+        self.assertEqual(self.rules(), {8765: {"/": "http://localhost:3000"}})
+        self.assertFalse(self.server.phone.state()["on"])
 
 
 class WakeTests(AppCase):
