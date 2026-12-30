@@ -357,6 +357,9 @@ function providerCard(route) {
   const privacy = route.privacy;
   const off = route.entry?.enabled === false;
   if (off) [tone, label] = ["", "Turned off"];
+  const server = route.server;
+  if (tone !== "busy" && server?.state === "stopped") [tone, label] = ["warn", "Its model server is not running"];
+  if (server?.state === "starting") [tone, label] = ["busy", "Loading the model. This can take a minute"];
   const change = (path, body) => event => act(event.currentTarget, path, body);
   return el("section", { className: "provider" },
     el("div", {}, el("h2", {}, route.model), el("small", {}, `${route.provider}, account ${route.account}`)),
@@ -372,6 +375,8 @@ function providerCard(route) {
       route.review_ends && [el("dt", {}, "Review ends"), el("dd", {}, when(route.review_ends))],
       el("dt", {}, "Priority"), el("dd", {}, String(route.priority))),
     el("div", { className: "buttons" },
+      server?.state === "stopped" && server.can_start && el("button", { type: "button", className: "action plain", dataset: { key: `start-${route.key}` },
+        title: "Opens a window of its own. Close that window to stop the model.", onclick: change("services/start") }, "Start the model"),
       route.disabled_reason && el("button", { type: "button", className: "action plain", dataset: { key: `unpark-${route.key}` },
         onclick: change(inFolder("providers/unpark"), { service: route.key }) }, "Use it again"),
       route.entry && [
@@ -386,10 +391,20 @@ function providerCard(route) {
 
 const addButton = () => state.editable && el("p", { className: "wide" }, el("button", { type: "button", className: "action",
   dataset: { key: "add-service" }, onclick: () => editService() }, "Add an AI service"));
-const providerPage = ({ providers, comparison, record }) => providers.length ? [addButton(),
+/** Offer the model of AI-Companion-Z until it is one of the services. */
+const coderOffer = providers => {
+  const { can_start, name, ...model } = state.coder ?? {};
+  if (!name || providers.some(route => route.entry?.provider === "local" && route.model === model.model)) return null;
+  return el("section", { className: "wide" }, el("h2", {}, "Use the AI of your coder"),
+    el("p", {}, `AI-Companion-Z is on this computer. Its model ${name} can work on your projects here too, without quotas, and your files stay on this computer.`),
+    el("div", { className: "buttons" }, el("button", { type: "button", className: "action", dataset: { key: "add-coder" },
+      // It writes first, because it has no quota. The others review.
+      onclick: () => editService({ provider: "local", priority: 20, ...model }) }, `Add ${name}`)));
+};
+const providerPage = ({ providers, comparison, record }) => providers.length ? [coderOffer(providers), addButton(),
   el("p", { className: "wide quiet" }, "Quotas are the limits in your configuration, minus what this repository used. "
     + "Use elsewhere is not counted."), ...providers.map(providerCard), comparePage(providers, comparison, record),
-] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), addButton()];
+] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), coderOffer(providers), addButton()];
 
 const RESULTS = { right_verdict: "judged correctly", missed_fault: "missed the fault", false_alarm: "saw a fault where there is none",
   passed: "solved", failed: "wrong result", timeout: "took too long", memory: "used too much memory" };
@@ -628,10 +643,12 @@ const LOOSE_FORMAT = /gpt-oss-120b/;
 const DAY = 86400, REVIEW_DAYS = 90;
 const today = () => new Date().toISOString().slice(0, 10);
 
+/** Change the service named replaces, or add one. An entry without replaces only fills in the form. */
 function editService(entry, replaces) {
-  const old = entry ?? {}, { privacy = {}, token_limits = {}, quotas = {} } = old, isNew = !entry;
+  const old = entry ?? {}, { privacy = {}, token_limits = {}, quotas = {} } = old, isNew = !replaces;
   const cloud = v => v.provider !== "local", personal = v => cloud(v) && v.data !== "public";
-  ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew
+  ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew && entry
+    ? "The rest is filled in from the settings of your coder. Confirm the box below, then choose Add." : isNew
     ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add both suggested models.") : undefined,
   fields: [
     { name: "provider", label: "Service", type: "select", value: old.provider ?? "groq",
@@ -661,8 +678,8 @@ function editService(entry, replaces) {
       help: "Higher numbers are used first. Give the stronger model a lower one, so that it usually reviews." },
     { name: "account", label: "Name of the account", value: old.account ?? "main", required: true, advanced: true,
       help: "Any short name without spaces. Use the same one for every model of a service." },
-    { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit ?? 20, required: true, advanced: true },
-    { name: "tokens", label: "Tokens per day", type: "number", min: 1, value: quotas.tokens?.limit ?? 150000, required: true, advanced: true,
+    { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit ?? 20, required: true, advanced: true, show: cloud },
+    { name: "tokens", label: "Tokens per day", type: "number", min: 1, value: quotas.tokens?.limit ?? 150000, required: true, advanced: true, show: cloud,
       help: "Stay below the limits that your account shows." },
     { name: "format", label: "Form of its answers", type: "select", value: isNew ? "" : old.plan_format ?? "json_object", advanced: true,
       options: [...(isNew ? [["", "Choose for me"]] : []), ["json_schema", "Enforced by the service"], ["json_object", "Only asked for"]],
@@ -681,7 +698,9 @@ function editService(entry, replaces) {
       ...(v.provider === "openrouter" ? { endpoint: v.endpoint.trim() } : {}), ...(v.provider === "local" ? { port: v.port } : {}),
       enabled: old.enabled ?? true, plan_format: v.format || (LOOSE_FORMAT.test(v.model) ? "json_object" : "json_schema"),
       context_bytes: v.context, token_limits: { prompt: v.prompt, completion: v.completion },
-      quotas: { requests: { limit: v.requests, window_seconds: window("requests", 60) }, tokens: { limit: v.tokens, window_seconds: window("tokens", DAY) } },
+      // Nobody limits a model on this computer. The router wants a number of requests all the same.
+      quotas: !cloud(v) ? (old.provider === "local" && old.quotas) || { requests: { limit: 1000, window_seconds: 60 } }
+        : { requests: { limit: v.requests, window_seconds: window("requests", 60) }, tokens: { limit: v.tokens, window_seconds: window("tokens", DAY) } },
       pricing: { ...review("pricing", cloud(v) ? `Free plan confirmed by the owner on ${today()}` : "Runs on this computer"), provider_enforced_free_only: true },
       privacy: { no_sale: true, automation_allowed: true,
         ...review("privacy", cloud(v) ? `Terms read by the owner on ${today()}` : "Runs on this computer"),

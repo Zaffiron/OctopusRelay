@@ -211,6 +211,17 @@ class CloudAdapterTests(unittest.TestCase):
         (path, key, body), = seen
         self.assertEqual((path, key, body["max_tokens"]), ("/v1/chat/completions", "Bearer none", 128))
 
+    def test_polystrata_reports_a_wrong_answer_as_a_bad_gateway(self):
+        route, = self.routes(self.local())
+        for code, expected in (("structured_output_failed", b""), ("other", None)):
+            error = HTTPError(route.adapter.url, 502, "", Message(), io.BytesIO(json.dumps({"error": {"code": code}}).encode()))
+            with self.subTest(code), patch("relaymind.local_server.LocalOpener.open", side_effect=error):
+                if expected is None:
+                    with self.assertRaises(ProviderError):
+                        route.adapter.invoke(route.model, Request("x", "public", "code"))
+                else:
+                    self.assertEqual(route.adapter.invoke(route.model, Request("x", "public", "code")).output, expected)
+
     def test_local_configuration_is_strict(self):
         for changes in ({"port": "8080"}, {"port": 0}, {"port": True}, {"port": None},
                         {"model": "big:120b-cloud"}, {"model": "http://example.org"}):

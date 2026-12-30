@@ -321,6 +321,24 @@ command returns. Inspect `events` for the reasons. Access denials and
 429s with unknown reset times park the affected route persistently. "Use it again" on
 the page clears that once you solved the cause.
 
+## Use the AI of your coder
+
+With AI-Companion-Z beside the Octopus Relay folder or beside one of your project folders, **AI services** offers the
+Qwen4 model of its coder. Name, port and sizes come from the coder's own settings.
+
+1. Choose **Add Qwen4 Local**, tick the box and choose **Add**.
+2. Choose **Start the model**. This opens the coder's `run-qwen4-ud-iq2_xs.bat` in a window of its own. Close that
+   window to stop the model. If the model runs already, for the coder, both use the same one, and requests wait their turn.
+3. Add a second, different model, such as a free one from Groq, or approve changes yourself. No model reviews its own work.
+   On a private project, only a service that may see private data can help.
+
+Only the model is used, not the coder's agent, which changes files directly. Here every change still has to pass
+the check and a review. The coder has to be set up first, as its README says.
+
+The model server runs in Windows, and Octopus Relay in WSL, which by default has a `127.0.0.1` of its own. If nothing
+listens on the port in WSL, requests go through `curl.exe`, a part of Windows. The server stays closed to
+the network. This also works for any other local model server in Windows.
+
 ## Groq, OpenRouter and local models
 
 Live routes require a trusted local JSON file passed to `run` or `resume` with
@@ -380,6 +398,8 @@ Replace them only after verifying the actual route. To configure Groq, use
   `127.0.0.1` and never through a proxy. A server could still pass them on, so check that yours
   does not. Ollama does that for models with `cloud` in their name, which are refused. Requests may
   take up to 30 minutes, because a computer without a graphics card is slow.
+- The model of the coder in [AI-Companion-Z](https://github.com/Zaffiron/ai-companion-z) can be added on the page.
+  See [below](#use-the-ai-of-your-coder).
 - `"plan_format": "json_schema"` makes the provider enforce the shape of a
   plan. The default, `json_object`, works with more models. An OpenRouter endpoint
   must list `response_format`, or `structured_outputs` for `json_schema`, among
