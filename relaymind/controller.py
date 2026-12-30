@@ -7,14 +7,14 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import PurePosixPath
 
-from . import sandbox
+from . import benchmark, sandbox
 from .changes import MAX_REJECTED_CHANGES, ChangeError, apply_changes, parse_answer
-from .context import Context, looks_secret, without_secrets
+from .context import Context, looks_secret
 from .manual import CHAT, PERSON, answer_in, chat_route, prompt
 from .parallel import Traffic, run_all
 from .providers import CLASSIFICATIONS, CREDENTIAL_MARKER, ProviderError, Request
 from .repository import Repository
-from .review import MAX_INVALID_REVIEWS, ReviewError, as_feedback, model_name, parse_review
+from .review import MAX_INVALID_REVIEWS, ReviewError, as_feedback, model_name, parse_review, review_rules
 from .routing import Router
 from .store import connect, event, is_current, transaction
 from .supervisor import MAX_REJECTED_PROPOSALS, ProposalError, needs, parse_proposal
@@ -654,10 +654,7 @@ class Controller:
             diff += f"\n[{len(secret)} changed files are not shown, because they look like they hold secrets]"
         _, context = self._coding_context(
             task, candidate["revision"], project, coding, hint="\n" + "\n".join(changed),
-            rules=[*coding.rules(), "The files below already contain the change.",
-                   "The check passed. Its output ends with:\n" + without_secrets(
-                       candidate["output"].decode(errors="replace")[-500:]),
-                   "=== The change to review ===\n" + without_secrets(diff) + "\n=== End of the change ==="])
+            rules=review_rules(coding.rules(), candidate["output"], diff))
         # A model tends to miss its own mistakes, also when another provider runs it.
         author = model_name(candidate["provider"].split("/", 2)[2])
         barred = {route.key for route in self.router.routes if model_name(route.model) == author}
@@ -764,6 +761,9 @@ class Controller:
                 self.transition(task, "QUEUED", reason="interrupted", attempt_status="INTERRUPTED")
 
     def run_task(self, task, project, coding):
+        if task["kind"] == "exercise":
+            benchmark.run_exercise(self, task, project)
+            return
         if coding:
             self.execute_code(task, project, coding)
             return
@@ -783,6 +783,8 @@ class Controller:
         with transaction(self.db):
             self.router.recover()
         project = self.project(pid)
+        if project["policy"] == benchmark.POLICY:
+            return self._compare(project, single_step, parallel)
         coding = Coding(**json.loads(project["coding"])) if project["coding"] else None
         planning = self.db.execute(
             "SELECT * FROM tasks WHERE project=? AND kind='plan' AND state!='ACCEPTED'", (pid,)
@@ -838,3 +840,27 @@ class Controller:
         self._project_head(project)
         return single_step and any(task["state"] == "COMMITTED" for task in started) and any(
             task["state"] != "COMMITTED" for task in tasks())
+
+    def _compare(self, project, single_step, parallel):
+        """Work through the exercises of a comparison. With single_step, start nothing more once one is done."""
+        self.traffic = Traffic()
+        started = []
+
+        def tasks():
+            return [dict(row) for row in self.db.execute("SELECT * FROM tasks WHERE project=? ORDER BY id", (project["id"],))]
+
+        for task in tasks():
+            self.requeue_interrupted(task)
+
+        def next_tasks(room):
+            if self.project(project["id"])["paused"] or single_step and any(
+                    task["state"] == "ACCEPTED" for task in started):
+                return []
+            seen = {task["id"] for task in started}
+            ready = [task for task in tasks() if task["state"] != "ACCEPTED" and task["id"] not in seen][:room]
+            started.extend(ready)
+            return ready
+
+        run_all(next_tasks, self._worker(project, None), limit=parallel, stop=self.traffic.stop)
+        return single_step and any(task["state"] == "ACCEPTED" for task in started) and any(
+            task["state"] != "ACCEPTED" for task in tasks())

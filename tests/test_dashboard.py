@@ -458,7 +458,8 @@ class ProviderTests(DashboardCase):
 @unittest.skipUnless(shutil.which("node") and BROWSER_CHECK.exists(), "needs Node.js and ZCD beside this repository")
 class BrowserTests(DashboardCase):
     def test_page_in_a_real_browser(self):
-        self.routes = [route for route in simulated_routes() if route.provider != "sim-primary"]
+        self.routes = [replace(route, quotas={"requests": Quota(100, 60)}) for route in simulated_routes()
+                       if route.provider != "sim-primary"]
         text = "<img src=x onerror=document.title='broken'>"
         with controller(self.repo) as app:
             app.plan(text, [text], policy="zero-cost", privacy="public")

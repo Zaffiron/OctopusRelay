@@ -309,10 +309,62 @@ function providerCard(route) {
 
 const addButton = () => state.editable && el("p", { className: "wide" }, el("button", { type: "button", className: "action",
   dataset: { key: "add-service" }, onclick: () => editService() }, "Add an AI service"));
-const providerPage = ({ providers }) => providers.length ? [addButton(),
+const providerPage = ({ providers, comparison, record }) => providers.length ? [addButton(),
   el("p", { className: "wide quiet" }, "Quotas are the limits in your configuration, minus what this repository used. "
-    + "Use elsewhere is not counted."), ...providers.map(providerCard),
+    + "Use elsewhere is not counted."), ...providers.map(providerCard), comparePage(providers, comparison, record),
 ] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), addButton()];
+
+const RESULTS = { right_verdict: "judged correctly", missed_fault: "missed the fault", false_alarm: "saw a fault where there is none",
+  passed: "solved", failed: "wrong result", timeout: "took too long", memory: "used too much memory" };
+
+/** A cell for each score, such as "5 of 6". Until all are done, it says how many were asked. */
+const score = ({ solved, done, all }) => done ? `${solved} of ${done}${done < all ? " so far" : ""}` : "None yet";
+
+function comparePage(providers, comparison, record) {
+  const routes = comparison?.routes ?? [], all = routes.flatMap(route => route.exercises);
+  const done = all.filter(item => item.solved !== null).length, finished = done === all.length;
+  const running = comparison?.running && !comparison.paused && !finished;
+  const button = (text, onclick, key, plain) => el("button", { type: "button", className: `action${plain ? " plain" : ""}`, dataset: { key }, onclick }, text);
+  const begin = () => ask({ title: "Compare the AI models?", button: "Compare them", fields: [],
+    text: "Each AI service that is ready gets the same 12 small exercises: 6 to write code and 6 to review a change. That takes 12 requests of its free quota, "
+      + "often several minutes, and other projects in this folder may have to wait. The exercises are public and contain nothing of yours.",
+    send: () => api(inFolder("comparison"), {}) });
+  const again = path => event => act(event.currentTarget, inFolder(`projects/${comparison.id}/${path}`));
+  const next = all.filter(item => item.state === "RETRY_WAIT" && item.retry_at).map(item => item.retry_at);
+  const status = !comparison ? null : finished ? `Compared ${when(comparison.started)}.`
+    : `${done} of ${all.length} exercises done. ${running ? next.length && !all.some(item => ACTIVE.includes(item.state))
+      ? `Waiting for quota until ${when(Math.min(...next))}.` : "Running." : comparison.paused ? "Paused." : all.some(item => item.state === "BLOCKED")
+        ? "Stopped, because no AI service can take the rest now." : "Not running."}`;
+  const others = Object.keys(record).filter(key => !routes.some(item => item.route === key));
+  const work = key => record[key] ? `${record[key].passed} of ${count(record[key].changes, "change")} passed, ${record[key].accepted} accepted` : "Nothing yet";
+  const cell = (name, value) => el("td", { dataset: { name } }, value);
+  const table = el("table", {}, el("thead", {}, el("tr", {}, ["Model", "Writes code", "Reviews", "Time per answer", "Tokens per answer", "In your projects"]
+    .map(text => el("th", { scope: "col" }, text)))),
+    el("tbody", {}, routes.map(item => el("tr", {}, el("th", { scope: "row" }, service(item.route)),
+      cell("Writes code", score(item.code)), cell("Reviews", score(item.review)),
+      cell("Time per answer", item.seconds === null ? "Unknown" : `${item.seconds < 10 ? item.seconds.toFixed(1) : Math.round(item.seconds)} s`),
+      cell("Tokens per answer", item.tokens === null ? "Unknown" : Math.round(item.tokens).toLocaleString()),
+      cell("In your projects", work(item.route)))),
+    others.map(key => el("tr", {}, el("th", { scope: "row" }, service(key)), ["Writes code", "Reviews", "Time per answer", "Tokens per answer"]
+      .map(name => cell(name, "Not compared")), cell("In your projects", work(key))))));
+  return el("section", { className: "wide compare" }, el("h2", {}, "How well do they do?"),
+    el("p", { className: "quiet" }, "Every model gets the same exercises, and the answers are checked on this computer. "
+      + "There are only a few, so a difference of one or two says little."),
+    status && el("p", { role: "status" }, status),
+    comparison?.error && el("p", { className: "note bad", role: "alert" }, `The comparison stopped. ${comparison.error}`),
+    routes.length + others.length > 0 && table,
+    routes.length > 0 && el("details", { dataset: { key: "exercises" } }, el("summary", {}, "Show each exercise"),
+      routes.map(item => [el("h3", {}, service(item.route)), el("ul", {}, item.exercises.map(({ title, solved, result }) =>
+        el("li", { className: solved === null ? "quiet" : solved ? "good" : "bad" }, `${title}: ${solved === null ? "no answer yet" : RESULTS[result] ?? reason(result)}`)))])),
+    routes.filter(item => item.exercises.filter(({ result }) => /^answer_(not|wrong)/.test(result)).length > 1).map(item =>
+      el("p", { className: "note" }, `Several answers of ${service(item.route)} were not in the required format. That is often a matter of settings: `
+        + 'choose Change at the service, then under More settings the other "Form of its answers", and compare again.')),
+    finished && comparison && el("p", { className: "quiet" }, "You can act on this with the priority of a service. The highest writes first, "
+      + "so give the best reviewer a lower one."),
+    el("div", { className: "buttons" }, running ? button("Pause", again("pause"), "compare-pause", true)
+      : [comparison && !finished && button("Continue", again("run"), "compare-run"),
+        button(comparison ? "Compare again" : "Compare the models", begin, "compare", comparison && !finished)]));
+}
 
 async function act(button, path, body = {}) {
   button.disabled = true;
@@ -479,6 +531,8 @@ function newProject() {
   ], send: async values => { selected = (await api(inFolder("projects"), values)).project; } });
 }
 
+// Under Groq's enforced format this model left out required fields in 5 of 6 code exercises. See the README.
+const LOOSE_FORMAT = /gpt-oss-120b/;
 const DAY = 86400, REVIEW_DAYS = 90;
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -518,6 +572,9 @@ function editService(entry, replaces) {
     { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit ?? 20, required: true, advanced: true },
     { name: "tokens", label: "Tokens per day", type: "number", min: 1, value: quotas.tokens?.limit ?? 150000, required: true, advanced: true,
       help: "Stay below the limits that your account shows." },
+    { name: "format", label: "Form of its answers", type: "select", value: isNew ? "" : old.plan_format ?? "json_object", advanced: true,
+      options: [...(isNew ? [["", "Choose for me"]] : []), ["json_schema", "Enforced by the service"], ["json_object", "Only asked for"]],
+      help: "If many answers are not in the required format, try the other one." },
     { name: "context", label: "Most text per request, in bytes", type: "number", min: 1000, value: old.context_bytes ?? 12000, required: true, advanced: true },
     { name: "prompt", label: "Most tokens for that text", type: "number", min: 1, value: token_limits.prompt ?? 3500, required: true, advanced: true },
     { name: "completion", label: "Most tokens per answer", type: "number", min: 1, value: token_limits.completion ?? 6000, required: true, advanced: true },
@@ -530,7 +587,7 @@ function editService(entry, replaces) {
     return api("services", { replaces, key: v.key || undefined, entry: {
       provider: v.provider, account: v.account, model: v.model.trim(), priority: v.priority,
       ...(v.provider === "openrouter" ? { endpoint: v.endpoint.trim() } : {}), ...(v.provider === "local" ? { port: v.port } : {}),
-      enabled: old.enabled ?? true, plan_format: old.plan_format ?? "json_schema",
+      enabled: old.enabled ?? true, plan_format: v.format || (LOOSE_FORMAT.test(v.model) ? "json_object" : "json_schema"),
       context_bytes: v.context, token_limits: { prompt: v.prompt, completion: v.completion },
       quotas: { requests: { limit: v.requests, window_seconds: window("requests", 60) }, tokens: { limit: v.tokens, window_seconds: window("tokens", DAY) } },
       pricing: { ...review("pricing", cloud(v) ? `Free plan confirmed by the owner on ${today()}` : "Runs on this computer"), provider_enforced_free_only: true },

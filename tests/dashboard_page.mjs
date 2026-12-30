@@ -10,9 +10,19 @@ export default async ({ page }) => {
   await page.getByRole("button", { name: "AI services" }).click();
   await page.getByRole("heading", { name: "echo" }).first().waitFor();
   const text = await page.locator("#providers").innerText();
-  for (const part of [" of 10 per minute", "public, private and confidential data", "Priority"])
+  for (const part of [" of 100 per minute", "public, private and confidential data", "Priority"])
     if (!text.includes(part)) throw new Error(`Missing "${part}" in: ${text}`);
   if (/\[object|undefined|NaN/.test(text)) throw new Error(text);
+  // The simulated models approve everything and write nothing useful: half of the reviews are right.
+  const compare = page.locator(".compare");
+  await compare.getByRole("button", { name: /^Compare/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Compare them" }).click();
+  await compare.getByRole("button", { name: "Pause" }).waitFor({ timeout: 10000 });
+  await compare.getByRole("button", { name: "Compare again" }).waitFor({ timeout: 45000 });
+  if (!(await compare.innerText()).includes("3 of 6")) throw new Error(await compare.innerText());
+  await compare.getByText("Show each exercise").click();
+  await compare.getByText("Find a fault in paging: wrong result").first().waitFor();
+  if (/\[object|undefined|NaN|null/.test(await compare.innerText())) throw new Error(await compare.innerText());
   const width = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   if (width > 0) throw new Error(`The page is ${width}px too wide`);
 };

@@ -28,6 +28,11 @@ class Repository:
     def _environment():
         return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
+    @classmethod
+    def init(cls, directory):
+        """Make an empty repository, without the hooks and settings of a personal template."""
+        subprocess.run(["git", "init", "-q", "--template=", directory], env=cls._environment(), capture_output=True, check=True)
+
     def git(self, *args, data=None, index=None):
         env = self._environment()
         if index:

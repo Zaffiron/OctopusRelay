@@ -131,6 +131,14 @@ dialog:has(.changes) { width: min(64rem, calc(100vw - 2rem)); }
 .provider dd { overflow-wrap: anywhere; }
 .provider progress { margin-top: .25rem; }
 
+.compare { display: grid; gap: .75rem; margin-top: 1.5rem; padding: 1rem 1.25rem; border: 1px solid var(--line);
+  border-radius: .5rem; background: var(--panel); }
+.compare h2, .compare h3 { margin: 0; }
+.compare h3 { margin-top: .75rem; font-size: .875rem; }
+table { width: 100%; border-collapse: collapse; font-size: .875rem; font-variant-numeric: tabular-nums; }
+th, td { padding: .5rem 1rem .5rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+thead th { color: var(--quiet); font-weight: 400; }
+
 @media (max-width: 52rem) {
   main { padding: 1rem; }
   header { padding: .5rem 1rem; }
@@ -139,4 +147,10 @@ dialog:has(.changes) { width: min(64rem, calc(100vw - 2rem)); }
   .task { grid-template-columns: 1.75rem minmax(0, 1fr); }
   .task > .state { grid-column: 2; grid-row: 1; text-align: left; }
   .task > p { grid-column: 2; }
+  thead { display: none; }
+  tr, table, tbody { display: block; }
+  tr { padding: .5rem 0; border-bottom: 1px solid var(--line); }
+  tbody th, td { display: block; padding: .125rem 0; border: 0; }
+  td { display: grid; grid-template-columns: 9rem minmax(0, 1fr); }
+  td::before { content: attr(data-name); color: var(--quiet); }
 }
