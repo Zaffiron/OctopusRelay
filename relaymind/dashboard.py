@@ -20,6 +20,7 @@ from platform import release
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request as HttpRequest, build_opener
 
+from . import benchmark
 from .controller import Coding, controller
 from .folders import browse, open_folder
 from .providers import CLASSIFICATIONS, Request, policy_rejection
@@ -82,7 +83,7 @@ def project_list(app):
         """SELECT projects.id, goal, paused, count(tasks.id) AS tasks,
                   coalesce(sum(tasks.state='COMMITTED'), 0) AS done, coalesce(sum(tasks.state IN ('NEEDS_REVIEW', 'MANUAL')), 0) AS stuck
            FROM projects LEFT JOIN tasks ON tasks.project=projects.id AND (kind='work' OR tasks.state='NEEDS_REVIEW')
-           GROUP BY projects.id ORDER BY projects.id DESC""")
+           WHERE policy!=? GROUP BY projects.id ORDER BY projects.id DESC""", (benchmark.POLICY,))
     return [dict(row) for row in rows]
 
 
@@ -130,7 +131,7 @@ class Runs:
             # A change that passed its check can be merged without any service.
             checked = app.db.execute("""SELECT 1 FROM attempts JOIN tasks ON tasks.id=task
                                         WHERE project=? AND status='CHECKED'""", (pid,)).fetchone()
-            if project["policy"] == "zero-cost" and not checked and not self.load_routes():
+            if project["policy"] != "offline" and not checked and not self.load_routes():
                 raise ValueError("No AI services are set up yet. Add one under AI services")
             with self.lock:
                 if project["paused"]:
@@ -251,8 +252,16 @@ class Dashboard(ThreadingHTTPServer):
         if path == "providers" and method == "GET":
             entries = {self.settings.entry_key(entry): entry for entry in self.settings.entries()} if self.settings else {}
             with self.view(number, self.load_routes()) as app:
-                return {"now": app.router.clock(), "providers": [
+                comparison = benchmark.latest(app)
+                if comparison:
+                    comparison.update(self.runs_in(number).state(comparison["id"]))
+                return {"now": app.router.clock(), "comparison": comparison, "record": benchmark.record(app), "providers": [
                     {**route, "entry": entries.get(route["key"])} for route in provider_list(app)]}
+        if path == "comparison" and method == "POST":
+            with self.view(number, self.load_routes()) as app:
+                pid = benchmark.start(app)
+            self.runs_in(number).start(pid)
+            return {}
         if path == "providers/unpark" and method == "POST":
             with self.view(number) as app:
                 app.router.unpark(body.get("service"))
@@ -291,7 +300,6 @@ class Dashboard(ThreadingHTTPServer):
         else:
             return None
         return {}
-
 
     def _change_task(self, number, tid, action, body):
         with self.view(number) as app:

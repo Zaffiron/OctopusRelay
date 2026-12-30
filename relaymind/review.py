@@ -5,6 +5,7 @@ A review can only hold back a change that passed its check. It can never let one
 
 import json
 
+from .context import without_secrets
 from .supervisor import object_schema
 
 MAX_REVIEW_BYTES = 65536
@@ -64,6 +65,13 @@ def parse_review(output):
     if (review["verdict"] == "reject") != bool(review["problems"]):
         raise ReviewError("review_contradicts_itself")
     return review
+
+
+def review_rules(rules, output, diff):
+    """What a reviewer gets to see besides the files: the end of the check's output, and the change."""
+    return [*rules, "The files below already contain the change.",
+            "The check passed. Its output ends with:\n" + without_secrets(output.decode(errors="replace")[-500:]),
+            "=== The change to review ===\n" + without_secrets(diff) + "\n=== End of the change ==="]
 
 
 def as_feedback(review):

@@ -51,6 +51,7 @@ On the page you can:
 - **Read the result and put it into your files.** That merges it into the folder's current branch, and changes nothing if it does not fit.
 - **Manage AI services:** add, change, turn off or remove them, and see whether each is ready, which data it may see
   and what is left of its quotas. These count the use in the chosen folder only. You confirm the free plan and the terms yourself, for 90 days at a time.
+- **Compare the AI models** with the same exercises. See [below](#compare-the-ai-models).
 
 In WSL, keep projects in your Linux home folder. Windows files are slower there and may not work.
 
@@ -179,6 +180,27 @@ name the model that wrote it.
 
 **Review it yourself** appears while a checked change waits for its review. It shows the change, and your
 approval replaces that review. It is recorded as yours. A change that failed its check cannot be approved.
+
+### Compare the AI models
+
+"Compare the models", at the end of the page AI services, gives every service that is ready the same 12 exercises:
+6 to write code, and 6 to review a change, of which 3 have a planted fault. The page shows how many each model
+solved, how long an answer took, how many tokens it cost, and how each did in your real projects in this folder.
+
+- The answers are checked on this computer, in the sandbox, with tests that the models do not see. The model's
+  own new tests have to pass too, as in a real project.
+- It sends 12 requests to each service, within the quotas and privacy rules that apply to projects. Small per-minute
+  limits make it take several minutes. You can pause it, and it goes on after a restart.
+- The exercises are public and part of this program (`relaymind/exercises.py`). Nothing of yours is sent, and your files are not touched.
+- There are few exercises, all small and in Python. A difference of one or two is chance. Each model gets one try at each.
+- A service that does not answer is not counted as wrong. An answer in the wrong format is, because it is of no use.
+- Nothing is changed by itself. Use the results to set the priority of your services. Splitting goals into tasks is not compared.
+
+First live comparison, on 2026-12-29 with Groq's free plan: `openai/gpt-oss-20b` solved 3 of 6 code exercises, and twice wrote
+only the tests. `openai/gpt-oss-120b` solved 1, because 5 answers lacked required fields. That came from
+the setting `json_schema`: with `json_object` it solved 3, and 1 answer was in the wrong format. Both gave the right verdict in
+every review that was answered. The page now chooses `json_object` for new services with this model. If you added it earlier,
+choose Change, then More settings, and set "Form of its answers" to "Only asked for". OpenRouter's free GLM model answered nothing but 429.
 
 ### Several tasks at the same time
 
