@@ -690,6 +690,8 @@ function newProject() {
 
 // Under Groq's enforced format this model left out required fields in 5 of 6 code exercises. See the README.
 const LOOSE_FORMAT = /gpt-oss-120b/;
+// These name JSON answers for their free models, and do not say that they enforce the exact form for them.
+const LOOSE_SERVICES = ["requesty", "vaaya"];
 const DAY = 86400, REVIEW_DAYS = 90;
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -699,12 +701,14 @@ function editService(entry, replaces) {
   const cloud = v => v.provider !== "local", personal = v => cloud(v) && v.data !== "public";
   ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew && entry
     ? "The rest is filled in from the settings of your coder. Confirm the box below, then choose Add." : isNew
-    ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add both suggested models.") : undefined,
+    ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add openai/gpt-oss-120b and openai/gpt-oss-20b. For a model of another maker, which can review them, add ",
+      link("https://app.requesty.ai/sign-up", "Requesty"), " or ", link("https://vaaya.ai/free-llm-api/key", "Vaaya"), ". All are free without a card.") : undefined,
   fields: [
     { name: "provider", label: "Service", type: "select", value: old.provider ?? "groq",
-      options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["local", "A model on this computer"]] },
-    { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-      help: "The exact name that the service uses. On OpenRouter it has to end in :free." },
+      options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["requesty", "Requesty"], ["vaaya", "Vaaya"], ["local", "A model on this computer"]] },
+    { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b",
+      "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free"],
+      help: "The exact name that the service uses. On OpenRouter and Vaaya it has to end in :free. On Requesty only google/gemma-4-31b-it is accepted." },
     { name: "endpoint", label: "OpenRouter provider", value: old.endpoint, required: true, show: v => v.provider === "openrouter",
       help: "The provider behind the model whose terms you checked, such as name/fp8." },
     { name: "port", label: "Port of the model server", type: "number", min: 1, max: 65535, value: old.port ?? 8080, required: true,
@@ -712,9 +716,10 @@ function editService(entry, replaces) {
     { name: "key", label: "API key", type: "password", autocomplete: "off", show: cloud,
       help: "Saved only on this computer, in a file that only you can open. Leave this empty to use the saved key." },
     { name: "free", label: "I checked today that this account is on the free plan and cannot be charged", type: "checkbox",
-      required: isNew, show: cloud, help: isNew ? "" : `Tick this and the next box to extend the review by ${REVIEW_DAYS} days.` },
+      required: isNew, show: cloud, help: "Buy no credit there, and on Vaaya leave \"Keep going on credit\" off."
+        + (isNew ? "" : ` Tick this and the next box to extend the review by ${REVIEW_DAYS} days.`) },
     { name: "terms", label: "I read the service's terms today: it does not sell my data and allows use by programs", type: "checkbox",
-      required: isNew, show: cloud },
+      required: isNew, show: cloud, help: "Requesty keeps requests for up to 30 days unless you switch off logging for the key." },
     { name: "stays", label: "This model runs on this computer, and its server does not pass requests on", type: "checkbox",
       required: isNew, show: v => !cloud(v) },
     { name: "data", label: "What may it see?", type: "select", value: privacy.approved_classification ?? "public", show: cloud,
@@ -746,7 +751,7 @@ function editService(entry, replaces) {
     return api("services", { replaces, key: v.key || undefined, entry: {
       provider: v.provider, account: v.account, model: v.model.trim(), priority: v.priority,
       ...(v.provider === "openrouter" ? { endpoint: v.endpoint.trim() } : {}), ...(v.provider === "local" ? { port: v.port } : {}),
-      enabled: old.enabled ?? true, plan_format: v.format || (LOOSE_FORMAT.test(v.model) ? "json_object" : "json_schema"),
+      enabled: old.enabled ?? true, plan_format: v.format || (LOOSE_FORMAT.test(v.model) || LOOSE_SERVICES.includes(v.provider) ? "json_object" : "json_schema"),
       context_bytes: v.context, token_limits: { prompt: v.prompt, completion: v.completion },
       // Nobody limits a model on this computer. The router wants a number of requests all the same.
       quotas: !cloud(v) ? (old.provider === "local" && old.quotas) || { requests: { limit: 1000, window_seconds: 60 } }
