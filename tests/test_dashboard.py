@@ -91,7 +91,7 @@ class AccessTests(DashboardCase):
             for method, path in (("GET", "/api/folders/0/projects"), ("GET", "/api/folders/0/projects/1"), ("GET", "/api/folders/0/providers"),
                                  ("POST", "/api/folders/0/projects/1/pause"), ("POST", "/api/folders/0/projects/1/run"),
                                  ("GET", "/api/state"), ("GET", "/api/browse"), ("POST", "/api/folders"),
-                                 ("POST", "/api/services"), ("POST", "/api/code"), ("POST", "/api/folders/0/projects")):
+                                 ("POST", "/api/services"), ("POST", "/api/services/start"), ("POST", "/api/code"), ("POST", "/api/folders/0/projects")):
                 with self.subTest(headers=headers, path=path):
                     self.assertEqual(list(self.ask(method, path, status=status, **headers)), ["error"])
         project = self.project()
@@ -202,8 +202,8 @@ class ProjectTests(DashboardCase):
         self.assertTrue(opened.is_set())
 
 
-class AppTests(DashboardCase):
-    """What a person does with the page alone: no command line and no files written by hand."""
+class AppCase(DashboardCase):
+    """A dashboard with settings that the page can change."""
 
     def setUp(self):
         super().setUp()
@@ -234,6 +234,10 @@ class AppTests(DashboardCase):
 
     def services(self):
         return self.ask("GET", "/api/folders/0/providers")["providers"]
+
+
+class AppTests(AppCase):
+    """What a person does with the page alone: no command line and no files written by hand."""
 
     def test_folders(self):
         self.begin()

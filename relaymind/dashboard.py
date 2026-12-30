@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request as HttpRequest, build_opener
 
-from . import benchmark, goal
+from . import benchmark, coder, goal, local_server
 from .controller import Coding, controller
 from .folders import browse, choose_in_window, has_folder_window, open_folder
 from .providers import CLASSIFICATIONS, Request, policy_rejection
@@ -31,6 +31,8 @@ from .runner import run_project
 
 EVENTS_SHOWN = 100
 STOP_SECONDS = 15
+PROBE_SECONDS = 10  # How long an answer about a model server counts. The page asks every two seconds.
+LOADING_SECONDS = 180  # A model needs this long at most until its server answers.
 CHANGES_SHOWN = 400_000
 MAX_BODY_BYTES = 1_048_576  # Pasted answers can be long.
 WEB = Path(__file__).with_name("web")
@@ -194,7 +196,9 @@ class Dashboard(ThreadingHTTPServer):
         """Without settings, the folders and AI services are fixed."""
         super().__init__(("127.0.0.1", port), Handler)
         self.folders, self.load_routes, self.settings, self.parallel = list(folders), load_routes, settings, parallel
-        self.changing, self.choosing = threading.Lock(), threading.Lock()
+        self.changing, self.choosing, self.probing = threading.Lock(), threading.Lock(), threading.Lock()
+        self.probes = {}  # Port of a model server: (whether it answered, when it was asked).
+        self.coder_started = None
         self.runs = {}
         self.key = secrets.token_urlsafe(24)
         self.codes = set()
@@ -247,6 +251,36 @@ class Dashboard(ThreadingHTTPServer):
             except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
                 print(f"Project {pid} in {folder} did not start again: {error}", flush=True)
 
+    def coder(self):
+        """The local AI of AI-Companion-Z as the page offers it, or None."""
+        folder = coder.find(self.folders)
+        found = folder and coder.describe(folder)
+        return found and {**found, "can_start": coder.can_start(folder)}
+
+    def model_server(self, port, found):
+        """Whether the server of a local model runs, and whether the page may start it."""
+        with self.probing:
+            answered, asked = self.probes.get(port, (False, None))
+            if asked is None or time.monotonic() - asked > PROBE_SECONDS:
+                answered = local_server.answers(port)
+                self.probes[port] = answered, time.monotonic()
+        ours = bool(found and found["port"] == port)
+        loading = ours and self.coder_started is not None and time.monotonic() - self.coder_started < LOADING_SECONDS
+        return {"state": "running" if answered else "starting" if loading else "stopped",
+                "can_start": ours and found["can_start"]}
+
+    def start_coder(self):
+        found = self.coder()
+        if not found or not found["can_start"]:
+            raise ValueError("Octopus Relay cannot start this model. Start its server yourself")
+        self.probes.pop(found["port"], None)
+        # A second one would load the model into the memory of the graphics card twice.
+        if self.model_server(found["port"], found)["state"] != "stopped":
+            raise ValueError("The model server is already running or starting")
+        coder.start(coder.find(self.folders))
+        self.coder_started = time.monotonic()
+        return {}
+
     def view(self, number, routes=()):
         return controller(self.folder(number), routes=routes, lease=False)
 
@@ -264,7 +298,8 @@ class Dashboard(ThreadingHTTPServer):
         if (method, path) == ("GET", "/api/state"):
             return {"folders": [{"name": folder.name, "path": str(folder)} for folder in self.folders],
                     "editable": self.settings is not None, "sandbox": shutil.which("bwrap") is not None,
-                    "system": sys.platform, "folder_window": has_folder_window()}
+                    "system": sys.platform, "folder_window": has_folder_window(),
+                    "coder": self.coder() if self.settings else None}
         if (method, path) == ("POST", "/api/code"):
             return {"code": self.new_code()}
         if not self.settings:
@@ -290,6 +325,8 @@ class Dashboard(ThreadingHTTPServer):
             if (method, path) == ("POST", "/api/services"):
                 self.settings.save_service(body.get("entry"), key=body.get("key"), replaces=body.get("replaces"))
                 return {}
+            if (method, path) == ("POST", "/api/services/start"):
+                return self.start_coder()
             if (method, path) == ("POST", "/api/services/remove"):
                 self.settings.remove_service(body.get("service"))
                 return {}
@@ -304,12 +341,15 @@ class Dashboard(ThreadingHTTPServer):
                 return {"projects": [{**row, **runs.state(row["id"])} for row in project_list(app)]}
         if path == "providers" and method == "GET":
             entries = {self.settings.entry_key(entry): entry for entry in self.settings.entries()} if self.settings else {}
-            with self.view(number, self.load_routes()) as app:
+            routes, found = self.load_routes(), self.coder() if self.settings else None
+            servers = {key: self.model_server(entry["port"], found) for key, entry in entries.items()
+                       if entry.get("provider") == "local" and entry.get("enabled", True)}
+            with self.view(number, routes) as app:
                 comparison = benchmark.latest(app)
                 if comparison:
                     comparison.update(self.runs_in(number).state(comparison["id"]))
                 return {"now": app.router.clock(), "comparison": comparison, "record": benchmark.record(app), "providers": [
-                    {**route, "entry": entries.get(route["key"])} for route in provider_list(app)]}
+                    {**route, "entry": entries.get(route["key"]), "server": servers.get(route["key"])} for route in provider_list(app)]}
         if path == "comparison" and method == "POST":
             with self.view(number, self.load_routes()) as app:
                 pid = benchmark.start(app)

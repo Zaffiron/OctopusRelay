@@ -18,6 +18,7 @@ from relaymind.cloud_adapters import OVERHEAD, RejectRedirects, retry_after
 from relaymind.cloud_config import load_cloud_routes
 from relaymind.controller import controller
 from relaymind.providers import ProviderError, Request
+from relaymind.goal import GOAL_MESSAGE, GOAL_SCHEMA, LIST_MESSAGE, LIST_SCHEMA
 from relaymind.review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from relaymind.supervisor import PLAN_SCHEMA
 
@@ -168,7 +169,8 @@ class CloudAdapterTests(unittest.TestCase):
     def test_code_and_review_requests_carry_instructions_context_and_shape(self):
         self.openrouter["plan_format"] = "json_schema"
         route, = self.routes(self.openrouter)
-        for kind, message, schema in (("code", CODE_MESSAGE, CODE_SCHEMA), ("review", REVIEW_MESSAGE, REVIEW_SCHEMA)):
+        for kind, message, schema, seconds in (("code", CODE_MESSAGE, CODE_SCHEMA, 180), ("review", REVIEW_MESSAGE, REVIEW_SCHEMA, 180),
+                                               ("list", LIST_MESSAGE, LIST_SCHEMA, 60), ("goal", GOAL_MESSAGE, GOAL_SCHEMA, 180)):
             with self.subTest(kind), patch("urllib.request.OpenerDirector.open",
                                            return_value=self.complete(route.model, content="{}")) as send:
                 request = Request("task", "public", kind, "repository")
@@ -177,7 +179,7 @@ class CloudAdapterTests(unittest.TestCase):
                 payload = json.loads(send.call_args.args[0].data)
                 self.assertEqual([m["content"] for m in payload["messages"]], [message, "task\n\nrepository"])
                 self.assertEqual(payload["response_format"]["json_schema"]["schema"], schema)
-                self.assertEqual(send.call_args.kwargs["timeout"], 180)
+                self.assertEqual(send.call_args.kwargs["timeout"], seconds)
 
     def local(self, **changes):
         return {**route_review("groq"), "provider": "local", "model": "coder:7b", "port": 8080, **changes}
@@ -206,10 +208,22 @@ class CloudAdapterTests(unittest.TestCase):
             os.environ.pop("GROQ_API_KEY")
             route, = self.routes(self.local(port=server.server_port))
             self.assertTrue(route.enabled)
-            result = route.adapter.invoke(route.model, Request("task", "public", "code"))
-        self.assertEqual(result.output, b"{}")
-        (path, key, body), = seen
+            for kind in ("code", "list", "goal"):
+                self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", kind)).output, b"{}")
+        self.assertEqual(len(seen), 3)
+        path, key, body = seen[0]
         self.assertEqual((path, key, body["max_tokens"]), ("/v1/chat/completions", "Bearer none", 128))
+
+    def test_polystrata_reports_a_wrong_answer_as_a_bad_gateway(self):
+        route, = self.routes(self.local())
+        for code, expected in (("structured_output_failed", b""), ("other", None)):
+            error = HTTPError(route.adapter.url, 502, "", Message(), io.BytesIO(json.dumps({"error": {"code": code}}).encode()))
+            with self.subTest(code), patch("relaymind.local_server.LocalOpener.open", side_effect=error):
+                if expected is None:
+                    with self.assertRaises(ProviderError):
+                        route.adapter.invoke(route.model, Request("x", "public", "code"))
+                else:
+                    self.assertEqual(route.adapter.invoke(route.model, Request("x", "public", "code")).output, expected)
 
     def test_local_configuration_is_strict(self):
         for changes in ({"port": "8080"}, {"port": 0}, {"port": True}, {"port": None},

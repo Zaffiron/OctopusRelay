@@ -4,6 +4,6 @@
   "testDirs": ["tests"],
   "testCommands": { ".py": ["python3", "-m", "unittest"] },
   "fileGuards": {
-    "zcd.config.json": ["tests/test_core.py", "tests/test_routing.py", "tests/test_cloud_adapters.py", "tests/test_supervisor.py", "tests/test_sandbox.py", "tests/test_coding.py", "tests/test_review.py", "tests/test_parallel.py", "tests/test_dashboard.py", "tests/test_manual.py", "tests/test_benchmark.py", "tests/test_stuck.py", "tests/test_goal.py", "tests/test_consensus.py", "tests/test_revision.py"]
+    "zcd.config.json": ["tests/test_core.py", "tests/test_routing.py", "tests/test_cloud_adapters.py", "tests/test_supervisor.py", "tests/test_sandbox.py", "tests/test_coding.py", "tests/test_review.py", "tests/test_parallel.py", "tests/test_dashboard.py", "tests/test_manual.py", "tests/test_benchmark.py", "tests/test_stuck.py", "tests/test_goal.py", "tests/test_consensus.py", "tests/test_revision.py", "tests/test_coder.py"]
   }
 }
