@@ -26,6 +26,7 @@ from .controller import Coding, controller
 from .folders import browse, choose_in_window, has_folder_window, open_folder
 from .providers import CLASSIFICATIONS, Request, policy_rejection
 from .repository import inside_windows
+from .revision import add_task, change_task, keep_plan, remove_task, request_plan
 from .runner import run_project
 
 EVENTS_SHOWN = 100
@@ -46,19 +47,23 @@ HEADERS = {
 def project_status(app, pid):
     """Everything known about a project, as the command line prints it."""
     tasks = [dict(row) for row in app.db.execute(
-        """SELECT id,kind,objective,state,fence,retry_at,revision,evidence FROM tasks
+        """SELECT id,kind,objective,acceptance,state,fence,retry_at,revision,evidence FROM tasks
            LEFT JOIN checkpoints ON tasks.id=checkpoints.task WHERE project=? ORDER BY id""", (pid,))]
     for task in tasks:
         task["needs"] = [row[0] for row in app.db.execute(
             "SELECT needs FROM dependencies WHERE task=? ORDER BY needs", (task["id"],))]
         if task["state"] == "NEEDS_REVIEW":
             task["rejected"] = app.rejected(task["id"])
-    accepted = app.db.execute(
-        "SELECT version,supervisor,proposal FROM plans WHERE project=? ORDER BY version DESC", (pid,)).fetchone()
-    supervised = {"plan": {**accepted, "proposal": json.loads(accepted["proposal"])}} if accepted else {}
-    for task in tasks:
-        if task["kind"] == "plan" and (proposals := app.proposals(task["id"])):
-            supervised["proposals"] = [{"route": route, "proposal": proposal} for route, proposal in proposals]
+    accepted = {row["task"]: {"version": row["version"], "supervisor": row["supervisor"], "proposal": json.loads(row["proposal"])}
+                for row in app.db.execute("SELECT * FROM plans WHERE project=?", (pid,))}
+    # The newest first. One without a supervisor is not decided yet.
+    plans = [{**accepted.get(task["id"], {}), "wish": task["acceptance"],
+              "proposals": [{"route": route, "proposal": proposal} for route, proposal in app.proposals(task["id"])]}
+             for task in reversed(tasks) if task["kind"] == "plan"]
+    supervised = {"plans": plans} if plans else {}
+    if removed := [{"id": task["id"], "objective": task["objective"]} for task in tasks if task["kind"] == "removed"]:
+        supervised["removed"] = removed
+    tasks = [task for task in tasks if task["kind"] != "removed"]
     stored = app.project(pid)
     return {**stored, **supervised, "coding": json.loads(stored["coding"]) if stored["coding"] else None,
             "tasks": tasks}
@@ -326,6 +331,16 @@ class Dashboard(ThreadingHTTPServer):
         elif (method, kind, action) == ("POST", "projects", "merge"):
             with self.view(number) as app:
                 app.merge(pid)
+        elif (method, kind) == ("POST", "projects") and action in ("add", "replan", "keep"):
+            with self.view(number) as app:
+                if action == "add":
+                    add_task(app, pid, body.get("objective"), body.get("acceptance"), body.get("needs"), body.get("before"))
+                elif action == "replan":
+                    request_plan(app, pid, body.get("wish"))
+                else:
+                    keep_plan(app, pid)
+                paused = app.project(pid)["paused"]
+            self._go_on(number, pid, paused, wanted=action == "replan")
         elif (method, kind, action) == ("GET", "projects", "changes"):
             with self.view(number) as app:
                 changes = app.changes(pid)
@@ -342,7 +357,20 @@ class Dashboard(ThreadingHTTPServer):
             return None
         return {}
 
+    def _go_on(self, number, pid, paused, *, wanted=False):
+        """After a change of the plan, let a run that is under way look again. wanted starts one if there is none."""
+        runs = self.runs_in(number)
+        if not paused and (wanted or runs.state(pid)["running"]):
+            runs.start(pid)
+
     def _change_task(self, number, tid, action, body):
+        if action in ("edit", "remove"):
+            with self.view(number) as app:
+                pid = remove_task(app, tid) if action == "remove" else change_task(
+                    app, tid, body.get("objective"), body.get("acceptance"), body.get("needs"))
+                paused = app.project(pid)["paused"]
+            self._go_on(number, pid, paused)
+            return {}
         with self.view(number) as app:
             if action == "retry":
                 app.retry(tid, str(body.get("hint") or ""))

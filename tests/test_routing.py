@@ -273,7 +273,7 @@ class RoutingTests(unittest.TestCase):
         result = cli("run", "1", "--simulate-providers")
         self.assertEqual([(t["kind"], t["state"]) for t in result["tasks"]],
                          [("plan", "ACCEPTED"), ("work", "COMMITTED")])
-        self.assertEqual(result["plan"]["supervisor"], "sim-backup/local/echo")
+        self.assertEqual(result["plans"][0]["supervisor"], "sim-backup/local/echo")
         with self.app() as app:
             self.assertEqual([tuple(row) for row in app.db.execute(
                 "SELECT provider,status FROM attempts ORDER BY id"

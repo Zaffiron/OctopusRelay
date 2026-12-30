@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-from . import sandbox
+from . import revision, sandbox
 from .cloud_config import load_cloud_routes
 from .dashboard import Dashboard, open_app, project_status, serve
 from .controller import Coding, controller
@@ -77,6 +77,22 @@ def main():
     retry = commands.add_parser("retry", help="give a task that stopped with NEEDS_REVIEW new tries")
     retry.add_argument("task", type=int, help="the id of the task, as status shows it")
     retry.add_argument("--hint", default="", help="tell the AI models what to do differently")
+    add = commands.add_parser("add", help="add a task to a project that changes code")
+    add.add_argument("project", type=int)
+    change = commands.add_parser("change", help="change a task that is not done. What you leave out stays the same")
+    change.add_argument("task", type=int, help="the id of the task, as status shows it")
+    for command in (add, change):
+        command.add_argument("objective", nargs=None if command is add else "?")
+        command.add_argument("--done-when", metavar="TEXT", help="how to tell that the task is done")
+        command.add_argument("--after", type=int, nargs="*", metavar="TASK", help="ids of the tasks that it waits for")
+    add.add_argument("--before", type=int, nargs="*", metavar="TASK", help="ids of the tasks that then wait for it")
+    remove = commands.add_parser("remove", help="take a task that is not done out of the plan")
+    remove.add_argument("task", type=int)
+    replan = commands.add_parser("replan", help="have an AI make a new plan for all that is not done, with the next run")
+    replan.add_argument("project", type=int)
+    replan.add_argument("wish", help="what the new plan should do differently")
+    keep = commands.add_parser("keep-plan", help="give up on a new plan that is not there yet")
+    keep.add_argument("project", type=int)
     checking = commands.add_parser("check", help="run a command on a copy of a commit, in a sandbox")
     checking.add_argument("shell_words", metavar="command",
                           help="one quoted argument, such as 'python3 -m unittest'. No shell reads it")
@@ -130,9 +146,19 @@ def main():
                                supervise=args.routing == "zero-cost" and not args.step)
             elif args.command == "retry":
                 pid = app.retry(args.task, args.hint)
+            elif args.command == "change":
+                pid = revision.change_task(app, args.task, args.objective, args.done_when, args.after)
+            elif args.command == "remove":
+                pid = revision.remove_task(app, args.task)
             else:
                 pid = args.project
                 app.project(pid)
+            if args.command == "add":
+                revision.add_task(app, pid, args.objective, args.done_when, args.after, args.before)
+            if args.command == "replan":
+                revision.request_plan(app, pid, args.wish)
+            if args.command == "keep-plan":
+                revision.keep_plan(app, pid)
             if args.command == "events":
                 for row in app.db.execute("SELECT * FROM events WHERE project=? ORDER BY seq", (pid,)):
                     print(json.dumps({**row, "payload": json.loads(row["payload"])}))

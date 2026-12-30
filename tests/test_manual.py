@@ -114,7 +114,8 @@ class ManualTests(CodingCase):
                 pid = app.plan("goal", ["one", "two"], policy="zero-cost", coding=Coding(["true"]))
                 app.db.execute("DELETE FROM dependencies")
                 app.run(pid, parallel=2)
-                self.assertCountEqual(self.states(app)[-2:], ["COMMITTED", "QUEUED" if answered else "MANUAL"])
+                # The same run also merges the answer, because the task is a free one again.
+                self.assertCountEqual(self.states(app)[-2:], ["COMMITTED", "COMMITTED" if answered else "MANUAL"])
                 self.assertEqual(len(worker.requests), 1)
                 app.run(pid)
                 self.assertCountEqual(self.states(app)[-2:], ["COMMITTED", "COMMITTED" if answered else "MANUAL"])

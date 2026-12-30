@@ -80,6 +80,7 @@ Object.assign(REASONS, { plan_proposed: "it proposed a plan", tried_again: "you 
   find_not_found: "it wanted to replace text that is not in the file", timeout: "the check took too long", conflict: "it clashed with accepted work" });
 const reason = code => REASONS[code] ?? String(code).replaceAll("_", " ");
 
+const IDLE = ["QUEUED", "RETRY_WAIT", "BLOCKED", "NEEDS_REVIEW"];
 const ACTIVE = ["LEASED", "RUNNING", "VALIDATING", "PREPARED"];
 const isActive = project => project.running
   || project.working && project.tasks.some(task => ACTIVE.includes(task.state));
@@ -101,6 +102,7 @@ function taskState(task, project, numbers) {
     case "NEEDS_REVIEW": return ["warn", "Needs you", "Needs you"];
     case "MANUAL": return ["warn", "With you", "Waiting for your answer"];
     case "QUEUED": {
+      if (project.replanning && task.kind === "work") return ["", "Waiting", "Waiting for the new plan"];
       const open = task.needs.filter(id => project.tasks.some(other => other.id === id && other.state !== "COMMITTED"));
       if (open.length) return ["", "Waiting", `Waiting for ${named(open, numbers)}`];
       return task.change_checked ? ["", "Checked", task.review_waiting ? "Waiting for a review" : "Passed its check"] : ["", "Ready", "Ready to start"];
@@ -113,7 +115,7 @@ function taskState(task, project, numbers) {
 function graph(tasks, project, numbers) {
   const W = 148, H = 44, GAP_X = 52, GAP_Y = 14, NS = "http://www.w3.org/2000/svg";
   const byId = new Map(tasks.map(task => [task.id, task])), column = new Map(), above = new Map();
-  for (const task of tasks) {  // A task only needs earlier ones, so those are already placed.
+  for (const task of tasks) {  // They come in order, so all that it needs is already placed.
     column.set(task.id, Math.max(-1, ...task.needs.map(id => column.get(id))) + 1);
     above.set(task.id, new Set(task.needs.flatMap(id => [id, ...above.get(id)])));
   }
@@ -150,22 +152,26 @@ function graph(tasks, project, numbers) {
   return el("div", { className: "graph", tabIndex: 0, dataset: { key: "graph" } }, svg);
 }
 
-function taskRow(task, project, numbers) {
+function taskRow(task, project, numbers, work) {
+  const replanning = work && project.replanning, newer = task.kind === "plan" && project.replanning;
   const [tone, , sentence] = taskState(task, project, numbers), more = [];
   if (task.state === "COMMITTED") {
     const { author, reviewer } = task.evidence ?? {};
     more.push(el("small", {}, `${author ? `Written by ${service(author)}` : "Accepted"}`
       + `${reviewer ? `, approved by ${service(reviewer)}` : ""}. Commit `, el("code", {}, task.revision.slice(0, 10))));
   }
-  const idle = ["QUEUED", "RETRY_WAIT", "BLOCKED", "NEEDS_REVIEW"].includes(task.state), action = (name, onclick, text) =>
+  const idle = IDLE.includes(task.state), action = (name, onclick, text) =>
     el("button", { type: "button", className: "action plain", dataset: { key: `${name}-${task.id}` }, onclick }, text);
   const waits = task.needs.some(id => project.tasks.some(other => other.id === id && other.state !== "COMMITTED"));
   const buttons = [
     task.state === "NEEDS_REVIEW" && action("retry", () => retry(task, project), "Try again"),
-    task.review_waiting && idle && action("approve", () => approve(task).catch(fail), "Review it yourself"),
-    project.coding && task.kind === "work" && (task.state === "MANUAL" || idle && !task.change_checked && !waits)
+    task.review_waiting && idle && !replanning && action("approve", () => approve(task).catch(fail), "Review it yourself"),
+    project.coding && task.kind === "work" && !replanning && (task.state === "MANUAL" || idle && !task.change_checked && !waits)
       && action("chat", () => useChat(task, project).catch(fail), task.state === "MANUAL" ? "Paste the answer" : "Use your own AI chat"),
     task.state === "MANUAL" && action("giveback", event => act(event.currentTarget, inFolder(`tasks/${task.id}/giveback`)), "Give it back"),
+    project.coding && work && idle && !replanning && action("edit", () => editTask(project, work, numbers, task), "Change"),
+    project.coding && work?.length > 1 && idle && !replanning && action("remove", () => removeTask(task), "Remove"),
+    newer && idle && action("keep", event => act(event.currentTarget, inFolder(`projects/${project.id}/keep`)), "Keep the old plan"),
   ].filter(Boolean);
   if (buttons.length) more.push(el("div", { className: "buttons" }, buttons));
   if (task.rejected?.length) more.push(el("details", { dataset: { key: `rejected-${task.id}` } },
@@ -173,13 +179,14 @@ function taskRow(task, project, numbers) {
     el("ul", {}, task.rejected.map(item => el("li", {}, `${service(item.provider)}: `
       + (item.review?.verdict === "reject" ? `the reviewer said: ${item.review.summary}` : reason(item.result)))))));
   return el("li", { className: "task" }, el("span", { className: "quiet" }, String(numbers.get(task.id) ?? "")),
-    el("p", {}, task.kind === "plan" ? "Split the goal into tasks" : task.objective),
+    el("p", {}, task.kind !== "plan" ? task.objective : newer ? `Make a new plan for the rest: ${task.acceptance}` : "Split the goal into tasks"),
     el("span", { className: `state ${tone}` }, sentence), more.length > 0 && el("div", { className: "more" }, more));
 }
 
 const EVENTS = {
   PLAN_REQUESTED: () => "Asked for a plan", PAUSED: () => "Paused", RESUMED: () => "Resumed",
-  PLAN_ACCEPTED: p => `Plan accepted with ${count(p.tasks, "task")}`,
+  PLAN_ACCEPTED: p => `Plan accepted with ${count(p.tasks, "task")}${p.replaced ? `, which replace ${p.replaced}` : ""}`,
+  TASK_ADDED: () => "you added it", TASK_CHANGED: () => "you changed it", TASK_REMOVED: () => "you removed it", PLAN_KEPT: () => "You kept the old plan",
   FILES_WITHHELD: p => `${count(p.count, "file")} kept on this computer, because of possible secrets`,
   ROUTE_SKIPPED: p => `${service(p.route)} was skipped: ${reason(p.reason)}`,
   TAKEN_OVER: p => `${service(p.provider)} took over after two wrong answers`,
@@ -192,37 +199,87 @@ const EVENTS = {
   QUEUED: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}` : p.reason && reason(p.reason),
 };
 
-function eventRow(event, numbers) {
+function eventRow(event, names) {
   const text = EVENTS[event.type] ? EVENTS[event.type](event.payload) : reason(event.type.toLowerCase());
   if (!text) return null;
-  const { task } = event.payload, name = task && (numbers.has(task) ? `Task ${numbers.get(task)}` : "Planning");
+  const { task } = event.payload, name = task && (names.get(task) ?? "Planning");
   const time = new Date(event.created.replace(" ", "T") + "Z");
   return el("li", {}, el("time", { dateTime: time.toISOString(), title: time.toLocaleString() },
     time.toLocaleTimeString([], { timeStyle: "medium" })), el("span", {}, name ? `${name}: ${text}` : text));
 }
 
-/** Who planned the tasks and why like this, with the plans that others proposed. */
-function planStory({ plan, proposals = [] }) {
-  if (!plan && !proposals.length) return null;
-  const several = proposals.length > 1, authors = list(proposals.map(item => service(item.route)));
-  return el("details", { dataset: { key: "plan" } }, el("summary", {}, "How this plan came about"),
-    several && el("p", {}, `${authors} each proposed a plan, without seeing the others.`),
-    plan ? el("p", {}, el("b", {}, several ? `${service(plan.supervisor)} decided: ` : `Planned by ${service(plan.supervisor)}: `), plan.proposal.rationale)
-      : el("p", {}, "The plan is not decided yet."),
-    plan?.proposal.risks.length > 0 && [el("p", {}, el("b", {}, "Open risks it named")), el("ul", {}, plan.proposal.risks.map(risk => el("li", {}, risk)))],
-    several && proposals.map(({ route, proposal }) => [el("p", {}, el("b", {}, `Proposed by ${service(route)}`)),
-      el("ol", {}, proposal.tasks.map(task => el("li", {}, task.objective)))]));
+/** Who planned the tasks and why like this, with the plans that others proposed. The newest plan comes first. */
+function planStory({ plans = [] }) {
+  const made = plans.filter(plan => plan.supervisor || plan.proposals.length);
+  if (!made.length) return null;
+  return el("details", { dataset: { key: "plan" } }, el("summary", {}, "How this plan came about"), made.map(({ version, supervisor, proposal, wish, proposals }) => {
+    const several = proposals.length > 1, authors = list(proposals.map(item => service(item.route)));
+    return [made.length > 1 && el("h3", {}, version ? `Plan ${version}` : "The next plan"),
+      wish && el("p", {}, el("b", {}, "You asked for: "), wish),
+      several && el("p", {}, `${authors} each proposed a plan, without seeing the others.`),
+      supervisor ? el("p", {}, el("b", {}, several ? `${service(supervisor)} decided: ` : `Planned by ${service(supervisor)}: `), proposal.rationale)
+        : el("p", {}, "The plan is not decided yet."),
+      proposal?.risks.length > 0 && [el("p", {}, el("b", {}, "Open risks it named")), el("ul", {}, proposal.risks.map(risk => el("li", {}, risk)))],
+      several && proposals.map(({ route, proposal }) => [el("p", {}, el("b", {}, `Proposed by ${service(route)}`)),
+        el("ol", {}, proposal.tasks.map(task => el("li", {}, task.objective)))])];
+  }));
 }
 
+/** The tasks with each one after all that it needs, and otherwise in the order they were made. */
+function inOrder(tasks) {
+  const left = [...tasks], done = new Set(), result = [];
+  while (left.length) {
+    const next = left.findIndex(task => task.needs.every(id => done.has(id) || !left.some(other => other.id === id)));
+    const [task] = left.splice(Math.max(0, next), 1);
+    done.add(task.id);
+    result.push(task);
+  }
+  return result;
+}
+
+const short = (text, length = 80) => text.length > length ? text.slice(0, length - 1) + "…" : text;
+const choice = (tasks, numbers) => tasks.map(task => [task.id, `${numbers.get(task.id)}. ${short(task.objective)}`]);
+
+/** Add a task, or change one that is not done. */
+function editTask(project, work, numbers, task) {
+  const open = work.filter(other => IDLE.includes(other.state)), others = work.filter(other => other !== task);
+  ask({ title: task ? "Change this task" : "Add a task", button: task ? "Save" : "Add",
+    text: task && (task.change_checked || task.rejected?.length) ? "With a new text, the work so far on this task is dropped and it starts again." : undefined,
+    fields: [
+      { name: "objective", label: "What should be done?", type: "textarea", required: true, value: task?.objective,
+        help: "It goes to the AI services, so leave out anything secret." },
+      { name: "acceptance", label: "When is it done?", type: "textarea", value: task?.acceptance },
+      { name: "needs", label: "It starts after these tasks", type: "choices", options: choice(others, numbers), value: task ? task.needs : work.map(other => other.id) },
+      ...(task ? [] : [{ name: "before", label: "These tasks then wait for it", type: "choices", options: choice(open, numbers), value: [],
+        help: "These, and tasks that need them, no longer count in the list above." }]),
+    ], send: values => {
+      const later = new Set(values.before);  // They come after the new task, so it cannot wait for them.
+      if (later.size) for (const other of work) if (other.needs.some(id => later.has(id))) later.add(other.id);
+      return api(inFolder(task ? `tasks/${task.id}/edit` : `projects/${project.id}/add`), { ...values, needs: values.needs.filter(id => !later.has(id)) });
+    } });
+}
+
+const removeTask = task => ask({ title: "Remove this task?", text: task.objective, button: "Remove", fields: [],
+  send: () => api(inFolder(`tasks/${task.id}/remove`), {}) });
+
+const replan = project => ask({ title: "Let an AI make a new plan?", button: "Make a new plan",
+  text: "It replaces all tasks that are not done, and drops the work on them so far. Accepted work stays. Until the new plan is there, no other task starts.",
+  fields: [{ name: "wish", label: "What should be different?", type: "textarea", required: true,
+    help: "It goes to the AI services, so leave out anything secret." }],
+  send: values => api(inFolder(`projects/${project.id}/replan`), values) });
+
 function projectPage(project) {
-  const work = project.tasks.filter(task => task.kind === "work"), planning = project.tasks.find(task => task.kind === "plan");
+  const work = inOrder(project.tasks.filter(task => task.kind === "work")), planning = project.tasks.find(task => task.kind === "plan" && task.state !== "ACCEPTED");
+  project.replanning = Boolean(planning && work.length);
   const numbers = new Map(work.map((task, index) => [task.id, index + 1]));
-  const done = work.filter(task => task.state === "COMMITTED").length, finished = work.length > 0 && done === work.length;
+  const names = new Map([...numbers].map(([id, number]) => [id, `Task ${number}`]));
+  for (const { id, objective } of project.removed ?? []) names.set(id, `Earlier task “${short(objective, 40)}”`);
+  const done = work.filter(task => task.state === "COMMITTED").length, finished = !planning && work.length > 0 && done === work.length;
   const active = isActive(project), stuck = project.tasks.filter(task => task.state === "NEEDS_REVIEW");
   const inFlight = active && project.tasks.some(task => ACTIVE.includes(task.state));
   const mine = project.tasks.filter(task => task.state === "MANUAL");
   const held = new Set([...stuck, ...mine].map(task => task.id));  // These, and all that need them, cannot go on.
-  for (const task of work) if (task.needs.some(id => held.has(id))) held.add(task.id);
+  for (const task of work) if (planning && held.has(planning.id) && task.state !== "COMMITTED" || task.needs.some(id => held.has(id))) held.add(task.id);
   const over = !active && project.tasks.every(task => held.has(task.id) || ["COMMITTED", "ACCEPTED"].includes(task.state));
   let status = "Not running";
   if (finished) status = "Finished";
@@ -240,13 +297,17 @@ function projectPage(project) {
       !over && el("button", { type: "button", className: "action" + (label === "Pause" ? " plain" : ""),
         dataset: { key: "action" }, onclick: event => act(event.currentTarget, inFolder(`projects/${project.id}/${action}`)) }, label)),
     project.error && el("p", { className: "note bad", role: "alert" }, `The run stopped. ${project.error}`),
-    stuck.length > 0 && el("p", { className: "note" }, stuck.some(task => task.kind === "plan")
-      ? "No usable plan came back after several tries. Try again, or create a new project with a clearer goal or your own steps."
+    stuck.length > 0 && el("p", { className: "note" }, project.replanning ? stuck.includes(planning)
+      ? "No usable new plan came back after several tries. Try again, or keep the old plan." : "A new plan is on its way for the tasks that are not done."
+      : stuck.some(task => task.kind === "plan") ? "No usable plan came back after several tries. Try again, or create a new project with a clearer goal or your own steps."
       : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down, then ${project.coding ? "use your own AI chat, or " : ""}try again${project.coding ? " with a hint" : ""}. The accepted work is kept.`),
     work.length > 1 && el("section", {}, el("h2", {}, "Order of the tasks"), graph(work, project, numbers)),
     el("section", {}, el("h2", {}, "Tasks"), el("ol", { className: "rows" },
-      planning && planning.state !== "ACCEPTED" && taskRow(planning, project, numbers),
-      work.map(task => taskRow(task, project, numbers)))),
+      planning && taskRow(planning, project, numbers),
+      work.map(task => taskRow(task, project, numbers, work))),
+      project.coding && work.length > 0 && !planning && el("div", { className: "buttons" },
+        el("button", { type: "button", className: "action plain", dataset: { key: "add" }, onclick: () => editTask(project, work, numbers) }, "Add a task"),
+        el("button", { type: "button", className: "action plain", dataset: { key: "replan" }, onclick: () => replan(project) }, finished ? "Plan more work with an AI" : "Let an AI plan the rest again"))),
     planStory(project),
     done > 0 && el("section", {}, el("h2", {}, "Accepted work"),
       el("p", {}, project.merged ? "It is in your files." : "Your own files are unchanged. Read the result before you take it over."),
@@ -259,7 +320,7 @@ function projectPage(project) {
       el("small", {}, "With Git: ", el("code", {}, `git merge ${project.ref}`),
         " (unlike the button, this replaces ignored files of the same name without asking)")),
     el("section", {}, el("h2", {}, "What happened"), el("ol", { className: "rows log", tabIndex: 0, dataset: { key: "log" } },
-      project.events.map(event => eventRow(event, numbers)))),
+      project.events.map(event => eventRow(event, names)))),
   ];
 }
 
@@ -406,7 +467,7 @@ function fail(error) {
 function ask({ title, text, fields, button, send }) {
   const dialog = $("dialog"), controls = new Map(), problem = el("p", { className: "note bad", role: "alert", hidden: true });
   const values = () => Object.fromEntries([...controls].map(([name, { input }]) =>
-    [name, input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]));
+    [name, input.choices ? input.choices.filter(box => box.checked).map(box => Number(box.value)) : input.type === "checkbox" ? input.checked : input.type === "number" ? input.valueAsNumber : input.value]));
   const refresh = () => {
     const now = values();
     for (const { field, row, input } of controls.values()) {
@@ -421,6 +482,14 @@ function ask({ title, text, fields, button, send }) {
       ? el("select", { name }, options.map(([id, text]) => el("option", { value: id, selected: id === value }, text)))
       : el(type === "textarea" ? "textarea" : "input", { name, ...(type === "textarea" ? {} : { type }), ...attributes,
         ...(type === "checkbox" ? { checked: value === true } : { value: value ?? "" }) });
+    if (type === "choices") {
+      const boxes = options.map(([id, text]) => [el("input", { type: "checkbox", value: id, checked: value.includes(id) }), text]);
+      const group = el("fieldset", { className: "field choices" }, el("legend", {}, label),
+        boxes.length ? boxes.map(([box, text]) => el("label", { className: "field check" }, box, el("span", {}, text))) : el("small", {}, "There are none."),
+        help && el("small", {}, help));
+      controls.set(name, { field, row: group, input: Object.assign(group, { choices: boxes.map(([box]) => box) }) });
+      return group;
+    }
     if (field.suggestions) input.setAttribute("list", `list-${name}`);
     // The label around it would add the options and the help to its name.
     input.setAttribute("aria-label", label);

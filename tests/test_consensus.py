@@ -40,7 +40,7 @@ class ConsensusTests(CodingCase):
         status, attempts = self.plan_with(*routes)
         self.assertEqual(attempts, [("a", "PROPOSED"), ("b", "PROPOSED"), ("c", "ACCEPTED")])
         self.assertEqual(self.objectives(status), ["z one", "z two"])
-        self.assertEqual((status["plan"]["supervisor"], [item["proposal"] for item in status["proposals"]]), ("c/local/c", [A, B]))
+        self.assertEqual((status["plans"][0]["supervisor"], [item["proposal"] for item in status["plans"][0]["proposals"]]), ("c/local/c", [A, B]))
         first, second, judge = (route.adapter.requests[0].context for route in routes)
         self.assertNotIn("a one", second)
         for text in ("a one", "b two", "because a", "=== Proposal 2 ==="):
@@ -59,7 +59,7 @@ class ConsensusTests(CodingCase):
         status, attempts = self.plan_with(self.named("alone", A), self.route("again", CodeWorker(), model="x/alone:free",
                                                                                free_models=frozenset({"x/alone:free"}), priority=-1))
         self.assertEqual((attempts[3:], self.objectives(status)), ([("alone", "PROPOSED")], ["a one", "a two"]))
-        self.assertEqual(status["plan"]["supervisor"], "alone/local/alone")
+        self.assertEqual(status["plans"][0]["supervisor"], "alone/local/alone")
 
     def test_unavailable_models_are_left_out(self):
         long = self.named("long", ProviderError(429, retry_after=7200), priority=9)
@@ -76,7 +76,7 @@ class ConsensusTests(CodingCase):
             pid = self.consult(app)
             app.run(pid)
             self.assertEqual((app.retry_at(pid), len(app.proposals(1))), (self.now + 30, 1))
-            self.assertEqual(project_status(app, pid)["proposals"][0]["proposal"], A)
+            self.assertEqual(project_status(app, pid)["plans"][0]["proposals"][0]["proposal"], A)
         self.now += 31
         with self.app(a, b) as app:
             app.run(pid, single_step=True)
@@ -94,7 +94,7 @@ class ConsensusTests(CodingCase):
         self.assertEqual(attempts, [("a", "INVALID_PROPOSAL"), ("b", "PROPOSED"), ("c", "PROPOSED"), ("b", "ACCEPTED")])
         status, attempts = self.plan_with(self.named("k", A, b"{}", priority=3), self.named("l", B, b"no", priority=2))
         self.assertEqual([state for _, state in attempts[4:]], ["PROPOSED", "PROPOSED", "INVALID_DECISION", "INVALID_DECISION"])
-        self.assertEqual((self.objectives(status), status["plan"]["supervisor"]), (["a one", "a two"], "k/local/k"))
+        self.assertEqual((self.objectives(status), status["plans"][0]["supervisor"]), (["a one", "a two"], "k/local/k"))
 
     def test_killed_while_the_second_one_answers(self):
         def killed():
