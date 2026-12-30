@@ -12,6 +12,8 @@ MAX_FILE_BYTES = 262144
 MAX_NOTE_CHARACTERS = 4000
 # Wrong answers allowed for one task, across all routes and runs.
 MAX_REJECTED_CHANGES = 3
+# After this many, another model takes over, or the person does.
+STUCK_AFTER = 2
 
 CODE_MESSAGE = """\
 You change files in a Git repository to complete one task. You cannot run anything.

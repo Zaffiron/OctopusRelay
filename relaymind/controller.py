@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import PurePosixPath
 
 from . import benchmark, sandbox
-from .changes import MAX_REJECTED_CHANGES, ChangeError, apply_changes, parse_answer
+from .changes import MAX_REJECTED_CHANGES, STUCK_AFTER, ChangeError, apply_changes, parse_answer
 from .context import Context, looks_secret
 from .manual import CHAT, PERSON, answer_in, chat_route, prompt
 from .parallel import Traffic, run_all
@@ -47,6 +47,11 @@ class Coding:
     allowed: list = field(default_factory=list)  # Folders or files that may change. Empty means all.
     edit_tests: bool = False  # Whether tests and test settings from before the project may change.
     review: bool = False  # Whether a different model must approve a change that passed the check.
+    stuck: str = "switch"  # After STUCK_AFTER wrong changes: "switch" to another model, or "ask" the person.
+
+    @property
+    def tries(self):
+        return STUCK_AFTER if self.stuck == "ask" else MAX_REJECTED_CHANGES
 
     def rules(self):
         rules = []
@@ -142,6 +147,8 @@ class Controller:
     def _validate_coding(self, policy, coding, texts):
         if policy != "zero-cost":
             raise ValueError("Only zero-cost projects have workers that can change code")
+        if coding.stuck not in ("switch", "ask"):
+            raise ValueError("Unknown choice for tasks that are stuck")
         if not coding.check:
             raise ValueError("Provide the command that checks the code")
         for path in coding.allowed:
@@ -282,14 +289,14 @@ class Controller:
             self.transition(task, "VALIDATING")
         self.prepare(task, base, output)
 
-    def dispatch(self, task, request_for, excluded, barred=()):
+    def dispatch(self, task, request_for, excluded, barred=(), last=()):
         """Return (route, attempt, output) from the first route that answers, or None once parked or paused."""
         while True:
             seen = self.traffic.seen()
             with transaction(self.db):
                 if self.project(task["project"])["paused"]:
                     return
-                admission, deadline, busy = self.router.select(task, request_for, excluded, barred)
+                admission, deadline, busy = self.router.select(task, request_for, excluded, barred, last)
                 if admission is None and not busy:
                     state = "RETRY_WAIT" if deadline is not None else "BLOCKED"
                     self.transition(task, state, update_attempt=False, retry_at=deadline,
@@ -345,6 +352,16 @@ class Controller:
             f"""SELECT count(*) FROM attempts WHERE task=? AND status IN ({marks})
                 AND id>(SELECT tries_after FROM tasks WHERE id=attempts.task) AND provider NOT LIKE ?""",
             (task["id"], *statuses, CHAT + "%")).fetchone()[0]
+
+    def _failed_models(self, task):
+        """The models behind the wrong changes of a task that is stuck. Another one should have the next try."""
+        if self._count(task, WRONG_CHANGE) < STUCK_AFTER:
+            return set()
+        marks = ",".join("?" * len(WRONG_CHANGE))
+        return {model_name(row[0].split("/", 2)[2]) for row in self.db.execute(
+            f"""SELECT provider FROM attempts WHERE task=? AND status IN ({marks}) AND provider NOT LIKE ?
+                AND id>(SELECT tries_after FROM tasks WHERE id=attempts.task)""",
+            (task["id"], *WRONG_CHANGE, CHAT + "%"))}
 
     def _reject(self, task, route, attempt, *, status, reason, limit, statuses=None):
         """Queue the task again after a wrong answer, or stop it for review at the limit."""
@@ -490,16 +507,21 @@ class Controller:
         base = self._project_head(project)
         files, context = self._coding_context(task, base, project, coding, rules=coding.rules())
         self._add_feedback(task, context)
-        answer = self.dispatch(task, self._code_request(task, project, "code", context), excluded)
+        failed = self._failed_models(task)
+        last = {route.key for route in self.router.routes if model_name(route.model) in failed}
+        answer = self.dispatch(task, self._code_request(task, project, "code", context), excluded, last=last)
         if not answer:
             return False
         route, attempt, output = answer
+        if failed and route.key not in last:
+            with transaction(self.db):
+                event(self.db, task["project"], "TAKEN_OVER", task=task["id"], provider=route.key, attempt=attempt)
         status, result = self._check_answer(task, project, coding, base, files, output)
         with transaction(self.db):
             self._keep_check(attempt, output, result)
             if status != "CHECKED":
                 self._reject(task, route, attempt, status=status, reason=result["status"],
-                             limit=MAX_REJECTED_CHANGES, statuses=WRONG_CHANGE)
+                             limit=coding.tries, statuses=WRONG_CHANGE)
             else:
                 self.transition(task, "QUEUED", attempt_status=status, reason="check_passed",
                                 provider=route.key, attempt=attempt, revision=result["revision"])
@@ -619,19 +641,18 @@ class Controller:
                             attempt=attempt, revision=revision)
 
     def _add_feedback(self, task, context):
-        """Show the next worker the last wrong answer, also after a restart."""
-        last = self.db.execute(
+        """Show the next worker the last wrong answers, newest first, also after a restart."""
+        rows = self.db.execute(
             """SELECT checks.status, checks.output, provider_drafts.body, reviews.review FROM attempts
                JOIN checks ON checks.attempt=attempts.id JOIN provider_drafts ON provider_drafts.attempt=attempts.id
                LEFT JOIN reviews ON reviews.candidate=attempts.id
                WHERE attempts.task=? AND attempts.status IN ('INVALID_CHANGE','CHECK_FAILED','REVIEW_REJECTED','CONFLICT')
-               ORDER BY attempts.id DESC LIMIT 1""", (task["id"],)).fetchone()
-        if not last:
-            return
-        problem = as_feedback(json.loads(last["review"])) if last["status"] == "passed" else \
-            f"Result: {last['status']}. Details, or the end of the check's output:\n" \
-            + last["output"].decode(errors="replace")
-        context.reject(problem, last["body"].decode(errors="replace"))
+               ORDER BY attempts.id DESC LIMIT ?""", (task["id"], STUCK_AFTER)).fetchall()
+        for row in rows:
+            problem = as_feedback(json.loads(row["review"])) if row["status"] == "passed" else \
+                f"Result: {row['status']}. Details, or the end of the check's output:\n" \
+                + row["output"].decode(errors="replace")
+            context.reject(problem, row["body"].decode(errors="replace"))
 
     def rejected(self, tid):
         """What happened to each wrong change of a task, for the person who has to step in."""
@@ -678,7 +699,7 @@ class Controller:
                 return True
             rejected = 1 + self._count(task, WRONG_CHANGE)
             self.db.execute("UPDATE attempts SET status='REVIEW_REJECTED' WHERE id=?", (candidate["id"],))
-            self.transition(task, "QUEUED" if rejected < MAX_REJECTED_CHANGES else "NEEDS_REVIEW",
+            self.transition(task, "QUEUED" if rejected < coding.tries else "NEEDS_REVIEW",
                             attempt_status="REVIEWED", reason="review_rejected", provider=route.key,
                             attempt=attempt, revision=candidate["revision"])
         return True

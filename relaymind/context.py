@@ -90,8 +90,8 @@ class Context:
         return [(path, body) for _, _, path, body in sorted(ranked)]
 
     def reject(self, problem, previous):
-        """Tell the next worker why the last answer was turned down."""
-        self._feedback = [
+        """Tell the next worker why an answer was turned down. Call it for the newest answer first."""
+        self._feedback += [
             "A previous answer to this task was rejected.\n"
             + without_secrets(_tail(problem, MAX_FEEDBACK_CHARACTERS)),
             "That answer was:\n" + without_secrets(_tail(previous, MAX_PREVIOUS_CHARACTERS)),

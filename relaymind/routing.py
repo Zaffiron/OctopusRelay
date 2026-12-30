@@ -17,6 +17,11 @@ class Admission:
     at: float
 
 
+# How long a task waits for a preferred route before one of the others may have it.
+PATIENCE_SECONDS = 600
+PATIENCE_FAILURES = 3
+
+
 class Router:
     def __init__(self, db, routes, *, clock=time.time, jitter=random.uniform):
         self.db = db
@@ -49,15 +54,18 @@ class Router:
                WHERE settled_at IS NULL""", (self.clock(),)
         )
 
-    def select(self, task, request_for, excluded, barred=()):
+    def select(self, task, request_for, excluded, barred=(), last=()):
         """Return (admission, retry time, whether to wait for a route that is answering another task).
 
         request_for(route) builds the request, because routes accept different amounts of context.
         excluded routes failed in this run and may be tried again later. barred ones never fit this request.
+        last holds routes that get it only if no other can take it now or soon.
         """
         now = self.clock()
-        deadlines, skipped, busy = [], [], False
-        for route in self.routes:
+        deadlines, skipped, busy, soon = [], [], False, False
+        for route in sorted(self.routes, key=lambda route: route.key in last):
+            if route.key in last and (busy or soon):
+                break
             request = request_for(route)
             reason = "wrote_the_change" if route.key in barred else policy_rejection(route, request, now)
             deadline = None
@@ -81,6 +89,9 @@ class Router:
                         return Admission(route, request, usage, now), None, False
             if deadline is not None:
                 deadlines.append(deadline)
+                # A service that keeps refusing names a short time again and again. Do not wait for that.
+                soon = soon or deadline <= now + PATIENCE_SECONDS and not (
+                    state and state["transient_failures"] >= PATIENCE_FAILURES)
             skipped.append({"route": route.key, "reason": reason, "retry_at": deadline})
         if not busy:
             self._log_skipped(task, skipped)

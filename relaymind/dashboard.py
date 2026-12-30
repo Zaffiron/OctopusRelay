@@ -335,7 +335,8 @@ def create_project(app, form):
 
     steps = lines("steps")
     coding = Coding(shlex.split(str(form.get("check") or "")), [], lines("allowed"),
-                    form.get("edit_tests") is True, form.get("review") is not False)
+                    form.get("edit_tests") is True, form.get("review") is not False,
+                    form.get("stuck") or "switch")
     return app.plan(str(form.get("goal") or "").strip(), steps, policy="zero-cost", privacy=form.get("privacy"),
                     supervise=not steps, coding=coding)
 
