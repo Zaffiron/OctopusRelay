@@ -123,6 +123,8 @@ def _isolation(snapshot, etc, shared, limits):
         "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--hostname", "sandbox",
         "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp",
         "--setenv", "LANG", "C.UTF-8", "--setenv", "TZ", "UTC",
+        # Else what a program prints comes after the test's own report, and pushes it out of the end that a model sees.
+        "--setenv", "PYTHONUNBUFFERED", "1",
         "--ro-bind", "/usr", "/usr",
     ]
     for name in ("bin", "sbin", "lib", "lib32", "lib64"):

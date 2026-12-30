@@ -12,6 +12,9 @@ MAX_FILE_BYTES = 65536
 MAX_READ_BYTES = 8 * 1024 * 1024
 MAX_FEEDBACK_CHARACTERS = 3000
 MAX_PREVIOUS_CHARACTERS = 6000
+MIN_FEEDBACK_BYTES = 300
+REJECTED = "A previous answer to this task was rejected.\n"
+CUT_OFF = "[start cut off]\n"
 
 SECRET_NAME = re.compile(
     r"(?:^|/)(?:\.env(?!\.example$)[^/]*|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.aws|\.ssh|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|"
@@ -42,7 +45,7 @@ def looks_secret(path, body):
 
 
 def _tail(text, characters):
-    return text if len(text) <= characters else "[start cut off]\n" + text[-characters:]
+    return text if len(text) <= characters else CUT_OFF + text[-characters:]
 
 
 class Context:
@@ -91,8 +94,7 @@ class Context:
 
     def reject(self, problem, previous=None):
         """Tell the next worker why an answer was turned down. Call it for the newest answer first."""
-        self._feedback.append("A previous answer to this task was rejected.\n"
-                              + without_secrets(_tail(problem, MAX_FEEDBACK_CHARACTERS)))
+        self._feedback.append(REJECTED + without_secrets(_tail(problem, MAX_FEEDBACK_CHARACTERS)))
         if previous is not None:
             self._feedback.append("That answer was:\n" + without_secrets(_tail(previous, MAX_PREVIOUS_CHARACTERS)))
 
@@ -107,7 +109,12 @@ class Context:
         # The last part of the feedback is the first thing to give up when space is short.
         parts = list(self._intro)
         for part in self._feedback:
-            if _size(parts) + len(part.encode()) <= limit // 2:
+            room = limit // 2 - _size(parts)
+            if len(part.encode()) > room >= MIN_FEEDBACK_BYTES and part.startswith(REJECTED):
+                # Whoever repairs has to know what is wrong. The end of a check's output says it best.
+                end = part.encode()[len((REJECTED + CUT_OFF).encode()) - room:].decode(errors="ignore")
+                part = REJECTED + CUT_OFF + end
+            if len(part.encode()) <= room:
                 parts.append(part)
         names = "Files in the repository:\n"
         room = max(0, limit - _size(parts)) // 4

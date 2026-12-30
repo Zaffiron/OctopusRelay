@@ -711,6 +711,7 @@ class Controller:
         """Show the next worker the last wrong answers, newest first, also after a restart.
 
         shown is the attempt whose files the worker sees anyway. From there on, only the problems are of use.
+        Its own problem comes first, because that is the one to repair.
         """
         rows = self.db.execute(
             """SELECT attempts.id, checks.status, checks.output, provider_drafts.body, reviews.review FROM attempts
@@ -718,7 +719,7 @@ class Controller:
                LEFT JOIN reviews ON reviews.candidate=attempts.id
                WHERE attempts.task=? AND attempts.status IN ('INVALID_CHANGE','CHECK_FAILED','REVIEW_REJECTED','CONFLICT')
                ORDER BY attempts.id DESC LIMIT ?""", (task["id"], STUCK_AFTER)).fetchall()
-        for row in rows:
+        for row in sorted(rows, key=lambda row: row["id"] != shown):
             problem = as_feedback(json.loads(row["review"])) if row["status"] == "passed" else \
                 f"Result: {row['status']}. {CHECK_RESULTS.get(row['status'], '')}Details, or the end of the check's output:\n" \
                 + row["output"].decode(errors="replace")

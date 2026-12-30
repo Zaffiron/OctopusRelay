@@ -193,6 +193,10 @@ assert ctypes.CDLL(None).unshare(0x10000000) == -1
 assert sorted(os.listdir("/proc/self/fd")) in (["0", "1", "2", "3"],), os.listdir("/proc/self/fd")
 """)
 
+    def test_output_keeps_its_order(self):
+        outcome = self.run_python("import sys\nprint('first')\nprint('last', file=sys.stderr)")
+        self.assertEqual(outcome.output, b"first\nlast\n")
+
     def test_timeout_stops_every_process(self):
         marker = f"relaymind-{os.getpid()}-{time.time_ns()}"
         outcome = self.run_python(f"""

@@ -73,6 +73,14 @@ class StuckTests(CodingCase):
         for part in (REPAIR_RULE, "3 != 4", "Content of extra.py"):
             self.assertIn(part, second)
 
+    def test_what_was_wrong_with_the_last_try_comes_before_a_failed_repair(self):
+        worker = CodeWorker(WRONG, answer(("calc.py", "not there", "x")), answer(("calc.py", "n + 1", "n * 2")))
+        with self.app(self.named("a", worker)) as app:
+            app.run(self.start(app))
+            self.assertEqual(self.state(app)[0], "COMMITTED")
+        third = worker.requests[2].context
+        self.assertLess(third.index("3 != 4"), third.index("find_not_found"))
+
     def test_a_last_try_that_a_model_cannot_see_whole_is_not_built_on(self):
         long = answer(("calc.py", "", "def double(n):\n    return n + 1\n" + "# filler\n" * 600))
         a, b = CodeWorker(long, long, APPROVE), CodeWorker(answer(("calc.py", "return n", "return n * 2")))

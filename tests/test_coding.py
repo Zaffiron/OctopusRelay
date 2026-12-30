@@ -73,6 +73,15 @@ class AnswerTests(unittest.TestCase):
                             ("same.py", "x", "x"), contents={"a.py": b"one\r\n", "same.py": b"x"})
         self.assertEqual(result, {"a.py": b"three\r\n", "new/b.py": b"b"})
 
+    def test_a_copy_may_differ_in_blank_lines_and_line_ends(self):
+        body = b"def a():  \n    x = 1\n\n\n    return x\n\ndef b():\n    return 1\n"
+        for find in ("def a():\n    x = 1\n    return x\n", "\ndef a():\n    x = 1  \n\n    return x"):
+            self.assertEqual(self.apply(("a.py", find, "\ndef a():\n    return 2\n"), contents={"a.py": body}),
+                             {"a.py": b"def a():\n    return 2\n\ndef b():\n    return 1\n"})
+        for find in ("def a():\nx = 1\n", "  \n \n", "def a():\n    return x"):
+            self.assert_reason("find_not_found", self.apply, ("a.py", find, "y"), contents={"a.py": body})
+        self.assert_reason("find_not_found", self.apply, ("a.py", "x\n\ny", "z"), contents={"a.py": b"x\ny\nx\ny\n"})
+
     def test_rejects_edits_that_do_not_fit(self):
         contents = {"a.py": b"xx", "bin": b"\xff", "big": b"x" * (MAX_FILE_BYTES + 1), "folder/c": b""}
         for reason, change in (("find_not_found", ("a.py", "y", "z")), ("find_not_unique", ("a.py", "x", "z")),
@@ -169,6 +178,14 @@ class ContextTests(RepositoryCase):
         self.assertIn("previous answer", text)
         self.assertNotIn("abcdefgh1234", text)
         self.assertLess(text.count("x"), 3200)
+
+    def test_a_long_problem_is_cut_to_fit_instead_of_left_out(self):
+        context = self.context()
+        context.reject("x" * 2500 + "\nAssertionError: 198 wins")
+        text = context.text(3000)
+        self.assertIn("AssertionError: 198 wins", text)
+        self.assertIn("[start cut off]", text)
+        self.assertLessEqual(len(text.encode()), 3000)
 
 
 class CodeWorker:
