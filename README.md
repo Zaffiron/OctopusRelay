@@ -33,7 +33,7 @@ stored in plaintext and committed to Git.
 
 | System | Double-click | First time |
 | --- | --- | --- |
-| Windows | `Octopus Relay.bat` | It runs in WSL, the Linux inside Windows, and says how to install that if it is missing |
+| Windows | `Octopus Relay.bat` | It runs in WSL, the Linux inside Windows. If that or Ubuntu is missing, the window installs it after you press Enter. Have at least 5 GB free on drive C |
 | Mac | `Octopus Relay.command` | If macOS refuses, allow it under System Settings, Privacy & Security, Open Anyway. AI models cannot change code on a Mac yet, because the sandbox needs Linux |
 | Linux | `Octopus Relay.command`, with "Run as a program" in its menu | |
 
