@@ -39,6 +39,7 @@ stored in plaintext and committed to Git.
 
 It opens a page in your browser. Keep the other window open while you use it. On Ubuntu and Debian, also
 inside WSL, it offers to install missing programs. Double-clicking again shows the page that is already open.
+The window shows each step with its time, everything that Linux and the installer say, and what went wrong if something does.
 Only the Linux start was tested, so tell us if another one fails.
 
 On the page you can:
@@ -210,6 +211,8 @@ solved, how long an answer took, how many tokens it cost, and how each did in yo
 - It sends 12 requests to each service, within the quotas and privacy rules that apply to projects. Small per-minute
   limits make it take several minutes. You can pause it, and it goes on after a restart.
 - The exercises are public and part of this program (`relaymind/exercises.py`). Nothing of yours is sent, and your files are not touched.
+- Each comparison keeps its own copy of the exercises and their tests. An update of Octopus Relay in the middle of it changes nothing, so its
+  results never mix two versions. The page shows the version. Compare results only if it is the same.
 - There are few exercises, all small and in Python. A difference of one or two is chance. Each model gets one try at each.
 - A service that does not answer is not counted as wrong. An answer in the wrong format is, because it is of no use.
 - Nothing is changed by itself. Use the results to set the priority of your services. Splitting goals into tasks is not compared.

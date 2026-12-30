@@ -2,6 +2,7 @@ import fcntl
 import http.client
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -394,6 +395,7 @@ class AppTests(DashboardCase):
         def show(port, code):
             pages.append((port, code))
             shown.release()
+            return True
 
         self.assertIsNone(code_from_running(self.settings))
         self.settings.remember_folders([Path(self.repo), self.home / "deleted"])
@@ -419,7 +421,11 @@ class AppTests(DashboardCase):
 
     def test_the_file_to_double_click(self):
         root = Path(__file__).parents[1]
-        self.assertIn(b"\r\n", (root / "Octopus Relay.bat").read_bytes())
+        windows = (root / "Octopus Relay.bat").read_bytes().decode()
+        self.assertEqual(windows.count("\r\n"), windows.count("\n"))
+        # Whatever wsl.exe says or asks must be visible, and its error -1 must not pass for success.
+        self.assertNotRegex(windows, r">|\nif errorlevel")
+        self.assertEqual(set(re.findall(r"goto (\w+)", windows)), set(re.findall(r"\n:(\w+)", windows)))
         for name in ("start.sh", "Octopus Relay.command"):
             self.assertTrue(os.access(root / name, os.X_OK))
             self.assertNotIn(b"\r", (root / name).read_bytes())
@@ -434,7 +440,26 @@ class AppTests(DashboardCase):
         (tools / "bwrap").symlink_to("/bin/true")
         result = subprocess.run([copy / "Octopus Relay.command"], cwd="/", capture_output=True, text=True, timeout=20, input="n\n",
                                 env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
-        self.assertEqual((result.returncode, result.stdout.strip()), (0, "started ['app']"), result.stderr)
+        self.assertEqual((result.returncode, result.stdout.splitlines()[-1]), (0, "started ['app']"), result.stderr)
+        self.assertEqual(re.findall(r"\[. of .\]", result.stdout), ["[1 of 3]", "[2 of 3]", "[3 of 3]"])
+        self.assertIn("python3: found", result.stdout)
+
+    def test_the_window_shows_installing_and_what_went_wrong(self):
+        tools = self.home / "tools"
+        tools.mkdir()
+        for name in ("sh", "dirname", "date", "uname", "python3"):
+            (tools / name).symlink_to(shutil.which(name))
+        for name in ("sudo", "apt-get"):
+            (tools / name).write_text("#!/bin/sh\necho \"installer: $*\"\nexit 1\n")
+            (tools / name).chmod(0o755)
+        script = Path(__file__).parents[1] / "start.sh"
+        for reply, expected in (("y", ["installer: apt-get update", "The installation FAILED"]), ("n", ["Not installed."])):
+            with self.subTest(reply=reply):
+                result = subprocess.run(["/bin/sh", script, "1"], capture_output=True, text=True, timeout=20, input=f"{reply}\n\n",
+                                        env={"PATH": str(tools), "HOME": str(self.home)})
+                for text in ("[2 of 4]", "[3 of 4]", "git: missing", "bubblewrap: missing", "PROBLEM: Octopus Relay needs Git", *expected):
+                    self.assertIn(text, result.stdout)
+                self.assertEqual(result.returncode, 1)
 
     def test_browse_keeps_to_folders(self):
         (self.home / ".hidden").mkdir()

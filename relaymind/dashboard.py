@@ -445,8 +445,9 @@ def code_from_running(settings):
 def open_app(settings, *, port, parallel, show=show_page):
     """What a double-click does: start the dashboard and open it, or show the one that is already running."""
     if already := code_from_running(settings):
-        print("Octopus Relay is already open. Showing it again.")
-        show(*already)
+        print("Octopus Relay is already running in another window. Opening its page again...", flush=True)
+        if not show(*already):
+            raise ValueError("The browser did not open by itself. The other window shows the address")
         return
     folders = [folder for folder in settings.folders() if folder.is_dir()]
     options = {"settings": settings, "parallel": parallel}
@@ -455,6 +456,12 @@ def open_app(settings, *, port, parallel, show=show_page):
     except OSError:  # Another program uses this port.
         server = Dashboard(folders, settings.routes, port=0, **options)
     settings.started(server.server_port, server.key)
-    threading.Thread(target=show, args=(server.server_port, server.new_code()), daemon=True).start()
-    serve(server, "Octopus Relay is open in your browser. Keep this window open while you use it.\n"
-                  f"If no page appeared, open {server.address}\nClose this window to stop.")
+
+    def show_and_tell(code):
+        # One text in one piece, because the other thread prints too.
+        print("The page is open. If you do not see it, open the address above.\n" if show(server.server_port, code)
+              else "PROBLEM: The browser did not open by itself. Open the address above.\n", end="", flush=True)
+
+    threading.Thread(target=show_and_tell, args=(server.new_code(),), daemon=True).start()
+    serve(server, f"Octopus Relay is running at {server.address}\n"
+                  "Keep this window open while you use it. Close it to stop.\nOpening the page in your browser...")
