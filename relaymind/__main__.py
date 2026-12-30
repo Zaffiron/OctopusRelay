@@ -48,6 +48,9 @@ def main():
                       help="with --check, existing tests and test settings may change too")
     plan.add_argument("--no-review", action="store_true",
                       help="with --check, accept changes without the approval of a second model")
+    plan.add_argument("--when-stuck", choices=("switch", "ask"), default="switch",
+                      help="with --check, after two wrong changes let another model take over (switch, the default) "
+                           "or stop for you (ask)")
     plan.add_argument("--read-only", action="append", default=[], metavar="PATH",
                       help="with --check, also show this path to the command")
     for name in ("run", "pause", "resume", "status", "events", "dashboard", "app"):
@@ -112,12 +115,13 @@ def main():
                 print(json.dumps([dict(row) for row in rows], indent=2))
                 return
             if args.command == "plan":
-                if args.check is None and (args.allow or args.edit_tests or args.no_review or args.read_only):
-                    raise ValueError("--allow, --edit-tests, --no-review and --read-only need --check")
+                if args.check is None and (args.allow or args.edit_tests or args.no_review or args.read_only
+                                           or args.when_stuck != "switch"):
+                    raise ValueError("--allow, --edit-tests, --no-review, --when-stuck and --read-only need --check")
                 coding = None if args.check is None else Coding(
                     shlex.split(args.check), [str(Path(path).absolute()) for path in args.read_only],
                     [str(PurePosixPath(path)) for path in args.allow], args.edit_tests,
-                    not args.no_review)
+                    not args.no_review, args.when_stuck)
                 pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy, coding=coding,
                                supervise=args.routing == "zero-cost" and not args.step)
             elif args.command == "retry":

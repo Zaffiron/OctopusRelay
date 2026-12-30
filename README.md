@@ -46,6 +46,7 @@ On the page you can:
 - **Choose a folder:** a Git repository on this computer, or a new empty one.
 - **Create a project:** say what should be done, how private it is, and which command tests the code.
 - **Follow it:** the progress, the order of the tasks, who works on each and who approved it. You can run, pause and resume it.
+- **Choose what happens when an AI gets a task wrong twice:** a different model takes over, or it stops for you.
 - **Try a stopped task again**, with a hint that the AI models get to read.
 - **Do a task in any AI chat, or approve a change yourself.** See [below](#use-your-own-ai-chat-or-approve-a-change-yourself).
 - **Read the result and put it into your files.** That merges it into the folder's current branch, and changes nothing if it does not fit.
@@ -121,8 +122,8 @@ For each task the controller:
 6. Puts the approved commit on the project's own ref. Your branch, index and
    working files stay as they are.
 
-After three wrong changes, whether the check or the reviewer turned them down, the
-task stops with `NEEDS_REVIEW`. `status` then shows each of them with its revision and
+After two wrong changes, whether the check or the reviewer turned them down, a
+[different model takes over](#when-a-task-goes-wrong-twice). After three, the task stops with `NEEDS_REVIEW`. `status` then shows each of them with its revision and
 the reviewer's reasons. `retry <task> --hint "..."` gives the task three new tries, and the models read your hint.
 
 A worker can never change `.github`, other Git and CI settings, editor settings or
@@ -161,6 +162,19 @@ before it spends a request. You can also [approve a change yourself](#use-your-o
 - A review costs at least one more request per task.
 - Reviewers miss faults and raise false alarms. Give the stronger model a lower priority, so that
   it usually reviews and the other one writes.
+
+### When a task goes wrong twice
+
+You choose this for each project, in the form "New project" or with `plan --when-stuck`:
+
+- **A different AI model takes over** (`switch`, the default, also for older projects). It gets the third try, and sees the last two
+  answers and what was wrong with them. Its change is checked and reviewed like any other, and may be reviewed by the model that failed.
+  The same model at another provider does not count as different.
+- **Stop, so that you can use your own AI chat** (`ask`). The task stops with `NEEDS_REVIEW` after two wrong changes instead of three.
+
+If the other model is busy or will be back within 10 minutes, the task waits for it. If none is available, or it refused three
+times in a row, the first model gets the third try. A different model is not always a better one, so this may not help either.
+[Your own AI chat](#use-your-own-ai-chat-or-approve-a-change-yourself) stays available for every open task, whatever you chose.
 
 ### Use your own AI chat, or approve a change yourself
 

@@ -101,16 +101,17 @@ class ReviewTests(CodingCase):
         self.assertIn("return n * 2", writer.requests[1].context)
 
     def test_approval_cannot_save_a_failed_check(self):
-        writer, reviewer = CodeWorker(WRONG, WRONG, WRONG), CodeWorker(APPROVE)
+        writer, reviewer = CodeWorker(WRONG, WRONG), CodeWorker(WRONG, APPROVE)
         with self.app(*self.pair(writer, reviewer)) as app:
             pid = self.start(app)
             app.run(pid)
             self.assertEqual(self.rows(app, "SELECT state FROM tasks"), [("NEEDS_REVIEW",)])
             self.assertEqual(app.repo.head(app.project(pid)["ref"]), self.git("rev-parse", "HEAD"))
-        self.assertEqual(reviewer.requests, [])
+        # It took the third try, but nobody asked it for a review.
+        self.assertEqual([request.kind for request in reviewer.requests], ["code"])
 
     def test_failed_checks_and_rejections_share_one_limit(self):
-        writer, reviewer = CodeWorker(FIX, WRONG, FIX), CodeWorker(REJECT, REJECT)
+        writer, reviewer = CodeWorker(FIX, WRONG, REJECT), CodeWorker(REJECT, FIX)
         with self.app(*self.pair(writer, reviewer)) as app:
             pid = self.start(app)
             app.run(pid)

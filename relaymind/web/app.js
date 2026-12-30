@@ -182,6 +182,7 @@ const EVENTS = {
   PLAN_ACCEPTED: p => `Plan accepted with ${count(p.tasks, "task")}`,
   FILES_WITHHELD: p => `${count(p.count, "file")} kept on this computer, because of possible secrets`,
   ROUTE_SKIPPED: p => `${service(p.route)} was skipped: ${reason(p.reason)}`,
+  TAKEN_OVER: p => `${service(p.provider)} took over after two wrong answers`,
   REBASED: () => "moved on top of newly accepted work", CONFLICT: () => "clashed with accepted work and is done again",
   LEASED: () => null, VALIDATING: () => null, PREPARED: () => null, ACCEPTED: () => null,
   RUNNING: p => `sent to ${p.provider === "mock" ? "the offline worker" : service(p.provider)}`,
@@ -228,7 +229,7 @@ function projectPage(project) {
     project.error && el("p", { className: "note bad", role: "alert" }, `The run stopped. ${project.error}`),
     stuck.length > 0 && el("p", { className: "note" }, stuck.some(task => task.kind === "plan")
       ? "No usable plan came back after several tries. Try again, or create a new project with a clearer goal or your own steps."
-      : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down, then try again with a hint. The accepted work is kept.`),
+      : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down, then ${project.coding ? "use your own AI chat, or " : ""}try again${project.coding ? " with a hint" : ""}. The accepted work is kept.`),
     work.length > 1 && el("section", {}, el("h2", {}, "Order of the tasks"), graph(work, project, numbers)),
     el("section", {}, el("h2", {}, "Tasks"), el("ol", { className: "rows" },
       planning && planning.state !== "ACCEPTED" && taskRow(planning, project, numbers),
@@ -521,6 +522,9 @@ function newProject() {
       help: "The AI services get the goal and matching files. Only services approved for this level are used." },
     { name: "check", label: "Which command tests the code?", value: "python3 -m unittest", required: true,
       help: "A change is accepted only if this command passes. It runs cut off from your files and the internet." },
+    { name: "stuck", label: "If an AI gets a task wrong twice", type: "select", value: "switch",
+      options: [["switch", "A different AI model takes over"], ["ask", "Stop, so that I can use my own AI chat"]],
+      help: "Your own AI chat stays available for every open task, whatever you choose." },
     { name: "review", label: "A second AI model must approve each change", type: "checkbox", value: true, advanced: true },
     { name: "steps", label: "Your own tasks, one per line", type: "textarea", advanced: true,
       help: "Leave this empty to let an AI split the goal into tasks." },
