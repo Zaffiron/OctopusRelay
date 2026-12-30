@@ -156,6 +156,10 @@ else:
             self.commit({"game.py": "print('Fight for victory!')\ninput('You won!')\n"})
             self.assertIsNone(tryout.carry_out(repo, repo.head("HEAD"), {**tryout.NOTHING, "runs": runs})["games"])
 
+    def test_forgotten_entries_are_added_and_repeated_ones_stay(self):
+        asked = plan(runs=[], words=["attack", "attack", "block"], won="", reactions=[["door", "1"], ["swings", "block"], ["end", "quit"]])
+        self.assertEqual(tryout._countable(asked, "", None)["words"], ["attack", "attack", "block", "1"])
+
     def test_the_careful_player_is_not_confused_by_a_menu(self):
         """The menu names all moves on every turn, after the announcement. The door takes entries that the model forgot in "words"."""
         self.commit({"game.py": FIGHT.replace("life = 30\n", "life = 30\nwhile input('door 1 or 2> ') not in ('1', '2'):\n    pass\n").replace(

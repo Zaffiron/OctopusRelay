@@ -123,7 +123,8 @@ and where a second model has to approve each change:
   what they do, once like one who does not think, and once with wrong entries.
 - A game or quiz is also played 30 times with random entries, for up to a minute. If players who do not think win
   most of the time, if nobody ever wins, or if an entry breaks the program, then it is not done. A third player reads what the
-  game shows and reacts to it as an AI suggests, for 10 more games, so a game that only careful players win is not called too hard. Relay counts that itself, and no AI can overrule it.
+  game shows and reacts to it as an AI suggests, for 10 more games, so a game that only careful players win is not called too hard. If a menu names every move on each turn,
+  the text that comes up more often than usual counts. Relay counts that itself, and no AI can overrule it.
   This works only for programs that read typed lines, and if the AI names a text from the code that is shown only after a win. A text that comes up twice in one game,
   such as "Victory!" after each room, does not count. If there is no better one, the game has to say clearly who won.
 - An AI that did not write the work, if there is one, then compares the result and what happened with the list, point by
@@ -229,7 +230,7 @@ different models, for example two Groq models. With only one, `run` stops with a
 before it spends a request. You can also [approve a change yourself](#use-your-own-ai-chat-or-approve-a-change-yourself). `--no-review` leaves the review out.
 
 - The reviewer gets the task, the changes, the end of the check's output and the
-  matching files. The privacy, price and quota rules are those of any other request.
+  matching files. If the goal has fights, it also gets the ready rules and numbers for them. A plan that you changed yourself counts more than those. The privacy, price and quota rules are those of any other request.
   Files that look like they hold secrets are left out, and the reviewer is told how many.
 - The check stays decisive. A review can turn down a change that passed, and can never
   accept one that failed.
@@ -510,7 +511,8 @@ Replace them only after verifying the actual route. To configure Groq, use
   completion limit on thinking, so 2048 is a safer value for them than 128.
 - Workers that change code need more room than the text example above, such as
   `context_bytes` 20000 with `prompt` 6000 and `completion` 10000. Reasoning alone
-  can take over 6,000 tokens (seen with `openai/gpt-oss-120b` on 2026-12-30), and an answer that is cut off counts as a wrong one. A request reserves
+  can take over 6,000 tokens (seen with `openai/gpt-oss-120b` on 2026-12-30), and an answer that is cut off counts as a wrong one. Gemini needs more:
+  a `completion` of 60000, because a small game was cut off at 16,000. A request reserves
   about 1,500 tokens more for its instructions. If that exceeds a per-minute token
   quota, set the daily quota instead and let the provider's 429 pace the requests.
 - Groq may have several entries, one per model, because it counts each model's limits

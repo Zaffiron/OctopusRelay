@@ -208,7 +208,9 @@ def _countable(plan, source, start):
     A model that gives no entries for a game would else switch the count off, and nobody would notice that it is too easy.
     """
     # Models forget the answers to its other questions, such as "door 1 or 2", and then nobody gets past the first door.
-    words = [word for word in dict.fromkeys([*plan["words"], *(entry for _, entry in plan["reactions"])]) if word.strip().lower() not in LEAVE][:MAX_WORDS]
+    # An entry that is in "words" several times stays there, because it is needed often.
+    forgotten = [entry for entry in dict.fromkeys(entry for _, entry in plan["reactions"]) if entry not in plan["words"]]
+    words = [word for word in [*plan["words"], *forgotten] if word.strip().lower() not in LEAVE][:MAX_WORDS]
     signs = [plan["won"]] if plan["won"] and plan["won"] in source else []
     if not plan["runs"] or not (words or any(run["repeat"] for run in plan["runs"])):
         return {**plan, "words": words, "signs": signs}
