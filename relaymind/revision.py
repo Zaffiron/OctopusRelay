@@ -125,7 +125,7 @@ def add_task(app, pid, objective, acceptance="", needs=(), before=()):
             _set_needs(app, changed, order[changed])
         for other in before:
             _renew(app, other)
-        event(app.db, pid, "TASK_ADDED", task=tid, objective=objective)
+        event(app.db, pid, "TASK_ADDED", task=tid, objective=objective, acceptance=acceptance)
     return tid
 
 
@@ -157,7 +157,9 @@ def change_task(app, tid, objective=None, acceptance=None, needs=None):
                 """UPDATE tasks SET objective=?, acceptance=?, hint='', state='QUEUED', retry_at=NULL,
                           tries_after=(SELECT coalesce(max(id), 0) FROM attempts WHERE task=tasks.id) WHERE id=?""",
                 (objective, acceptance, tid))
-        event(app.db, pid, "TASK_CHANGED", task=tid, before=task["objective"], objective=objective)
+        # Both texts, because the final comparison has to know what the person replaced, and the task keeps only the new one.
+        event(app.db, pid, "TASK_CHANGED", task=tid, before=task["objective"], objective=objective,
+              before_acceptance=task["acceptance"], acceptance=acceptance)
     return pid
 
 

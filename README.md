@@ -124,6 +124,8 @@ and where a second model has to approve each change:
   This works only for programs that read typed lines, and if the AI names a text from the code that is shown only after a win.
 - An AI that did not write the work, if there is one, then compares the result and what happened with the list, point by
   point. The page shows it all under "How it was tried out".
+- What you change, add, remove or ask for later counts more than the list and the first plan. The AI that compares gets it in
+  your words, oldest first, and a change to a task is a point of its own. What an AI wrote into a plan is never shown as your decision.
 - What is missing goes back to the planner, up to two times in a row. After that the project stops and you decide:
   "Let an AI plan what is missing", "It is fine like this", or add a task yourself. On the command line these are `replan`, `keep-plan` and `add`.
 - This costs at least three more requests for each project. Windows, web pages and graphics are not looked at, and the AI can
