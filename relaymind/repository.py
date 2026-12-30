@@ -1,13 +1,29 @@
 import hashlib
 import os
+import re
+import sqlite3
 import subprocess
+import threading
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from platform import release
 from tempfile import TemporaryDirectory, TemporaryFile
 
 # More than Git's 3. A reviewer that could not see an import just above the change called it missing.
 DIFF_CONTEXT_LINES = 10
+
+_naming = threading.Lock()
+
+
+def inside_windows():
+    """Whether this Linux is WSL, the one inside Windows."""
+    return "microsoft" in release().lower()
+
+
+def on_windows_drive(path):
+    return inside_windows() and re.match(r"/mnt/[a-z](/|$)", str(path)) is not None
 
 
 @dataclass(frozen=True)
@@ -23,6 +39,54 @@ class Repository:
     def __init__(self, directory):
         self.directory = directory
         self.common = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+
+    def state(self):
+        """Return the folder that keeps progress: inside Git's own, or in the Linux home for a Windows drive.
+
+        Several connections to one SQLite database need shared memory and locks that Linux does not promise there.
+        """
+        inside = self.common / "relaymind"
+        inside.mkdir(mode=0o700, exist_ok=True)
+        if not on_windows_drive(self.common):
+            return inside
+        name = inside / "id"
+        with _naming:
+            if not name.exists():
+                # A folder that is deleted and cloned again must not find the progress of the old one.
+                new = inside / f"id.{uuid.uuid4().hex}"
+                new.write_text(uuid.uuid4().hex)
+                new.replace(name)
+            digest = hashlib.sha256(f"{name.read_text()} {self.common}".encode()).hexdigest()[:32]
+            state = Path.home() / ".local/share/octopus-relay" / digest
+            state.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if (inside / "state.db").exists() and not (state / "state.db").exists():
+                self._copy_database(inside / "state.db", state / "state.db")
+        return state
+
+    @staticmethod
+    def _copy_database(old, new):
+        """Take over what an earlier version kept on the Windows drive."""
+        part = new.with_suffix(".part")
+        part.unlink(missing_ok=True)
+        source, target = sqlite3.connect(old, timeout=60), sqlite3.connect(part)
+        try:
+            source.backup(target)
+        finally:
+            source.close()
+            target.close()
+        part.replace(new)
+
+    def line_ends(self):
+        """Return the Git options for the person's files.
+
+        Git for Windows usually writes them with Windows line ends, and says so in settings that Linux does not see.
+        Without them every file looks changed.
+        """
+        if not on_windows_drive(self.directory) or self.git("config", "--default", "unset", "--get", "core.autocrlf") != "unset":
+            return []
+        found = (line.split("\t")[0].split() for line in self.git("ls-files", "--eol").splitlines())
+        windows = any(words[:2] == ["i/lf", "w/crlf"] and not any("eol=" in word for word in words) for words in found)
+        return ["-c", "core.autocrlf=true"] if windows else []
 
     @staticmethod
     def _environment():

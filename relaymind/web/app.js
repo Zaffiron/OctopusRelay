@@ -625,27 +625,55 @@ function editService(entry, replaces) {
   } });
 }
 
+/** Work in this folder from now on. */
+async function useFolder(path, create = false) {
+  folder = (await api("folders", { path, create })).folder;
+  selected = null;
+  $("dialog").close();
+  await loadState();
+  open("projects");
+}
+
+/** Let the person choose in the folder window of their system. Where there is none, show the list. */
+async function pickFolder() {
+  if (!state.folder_window) return chooseFolder();
+  const dialog = $("dialog"), problem = el("p", { className: "note bad", role: "alert", hidden: true });
+  const text = el("p", {}, "Choose your project in the Windows window that opens now. If you do not see it, move this window aside.");
+  const again = el("button", { type: "button", className: "action", hidden: true, onclick: () => pickFolder() }, "Open the window again");
+  const here = el("form", {}, el("h2", { id: "dialog-title" }, "Choose a project folder"), text, problem,
+    el("div", { className: "buttons" }, again,
+      el("button", { type: "button", className: "link", onclick: () => chooseFolder().catch(fail) }, "Use a list instead"),
+      el("button", { type: "button", className: "link", onclick: () => dialog.close() }, "Cancel")));
+  dialog.replaceChildren(here);
+  if (!dialog.open) dialog.showModal();
+  const waiting = () => dialog.open && here.isConnected;
+  try {
+    const { path } = await api("folders/choose", {});
+    if (!waiting()) return;  // The person went on without the window.
+    if (path === null) return dialog.close();
+    await useFolder(path);
+  } catch (error) {
+    if (!waiting()) return;
+    text.hidden = true;
+    problem.textContent = error.message;
+    problem.hidden = again.hidden = false;
+  }
+}
+
 /** Let the person walk through the folders of this computer. */
 async function chooseFolder(path = "") {
   const dialog = $("dialog"), problem = el("p", { className: "note bad", role: "alert", hidden: true });
   const attempt = work => async () => {
     try { await work(); } catch (error) { problem.textContent = error.message; problem.hidden = false; }
   };
-  const use = (path, create = false) => attempt(async () => {
-    folder = (await api("folders", { path, create })).folder;
-    selected = null;
-    dialog.close();
-    await loadState();
-    open("projects");
-  });
+  const use = (path, create = false) => attempt(() => useFolder(path, create));
   const go = path => attempt(() => chooseFolder(path));
   const here = await api("browse?path=" + encodeURIComponent(path)), name = el("input", { placeholder: "my-project", required: true });
   dialog.replaceChildren(el("form", { onsubmit: event => { event.preventDefault(); use(`${here.path}/${name.value.trim()}`, true)(); } },
     el("h2", { id: "dialog-title" }, "Choose a project folder"),
     el("div", { className: "buttons" }, here.places.map(place => el("button", { type: "button", className: "link", onclick: go(place.path) }, place.name))),
-    el("p", {}, el("code", {}, here.path)),
+    el("p", {}, el("code", {}, here.shown)),
     here.project && el("button", { type: "button", className: "action", onclick: use(here.path) }, "Use this folder"),
-    here.slow && el("p", { className: "note" }, "Windows files are slow to reach from here, and storing progress in them may fail. A copy under Home is safer."),
     el("ul", { className: "picker" },
       here.parent && el("li", {}, el("button", { type: "button", onclick: go(here.parent) }, "Up one level")),
       here.folders.map(item => el("li", {}, el("button", { type: "button", onclick: item.project ? use(item.path) : go(item.path) },
@@ -744,7 +772,7 @@ async function start() {
   $("show-projects").onclick = () => open("projects");
   $("show-providers").onclick = () => open("providers");
   $("new-project").onclick = newProject;
-  $("add-folder").onclick = $("first-folder").onclick = () => chooseFolder().catch(fail);
+  $("add-folder").onclick = $("first-folder").onclick = () => pickFolder().catch(fail);
   $("folder").onchange = event => { folder = Number(event.target.value); selected = null; loadState().then(() => open(page)).catch(fail); };
   await loadState();
   open("projects");

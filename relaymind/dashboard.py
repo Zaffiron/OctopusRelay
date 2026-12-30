@@ -16,14 +16,14 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from platform import release
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request as HttpRequest, build_opener
 
 from . import benchmark
 from .controller import Coding, controller
-from .folders import browse, open_folder
+from .folders import browse, choose_in_window, has_folder_window, open_folder
 from .providers import CLASSIFICATIONS, Request, policy_rejection
+from .repository import inside_windows
 from .runner import run_project
 
 EVENTS_SHOWN = 100
@@ -175,7 +175,7 @@ class Dashboard(ThreadingHTTPServer):
         """Without settings, the folders and AI services are fixed."""
         super().__init__(("127.0.0.1", port), Handler)
         self.folders, self.load_routes, self.settings, self.parallel = list(folders), load_routes, settings, parallel
-        self.changing = threading.Lock()
+        self.changing, self.choosing = threading.Lock(), threading.Lock()
         self.runs = {}
         self.key = secrets.token_urlsafe(24)
         self.codes = set()
@@ -223,13 +223,20 @@ class Dashboard(ThreadingHTTPServer):
         if (method, path) == ("GET", "/api/state"):
             return {"folders": [{"name": folder.name, "path": str(folder)} for folder in self.folders],
                     "editable": self.settings is not None, "sandbox": shutil.which("bwrap") is not None,
-                    "system": sys.platform}
+                    "system": sys.platform, "folder_window": has_folder_window()}
         if (method, path) == ("POST", "/api/code"):
             return {"code": self.new_code()}
         if not self.settings:
             return None
         if (method, path) == ("GET", "/api/browse"):
             return browse(query.get("path", [""])[0])
+        if (method, path) == ("POST", "/api/folders/choose") and has_folder_window():
+            if not self.choosing.acquire(blocking=False):
+                raise ValueError("The folder window is already open. Look behind your other windows")
+            try:
+                return {"path": choose_in_window()}
+            finally:
+                self.choosing.release()
         with self.changing:
             if (method, path) == ("POST", "/api/folders"):
                 folder = open_folder(body.get("path"), create=body.get("create") is True)
@@ -421,7 +428,7 @@ def serve(server, message):
 
 def show_page(port, code):
     """Open the page in the person's browser. Return whether that seems to have worked."""
-    if "microsoft" in release().lower():  # Linux inside Windows: the browser is on the Windows side.
+    if inside_windows():  # The browser is on the Windows side.
         address = f"http://localhost:{port}/#once={code}"
         try:
             return subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"Start-Process '{address}'"],
