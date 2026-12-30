@@ -67,9 +67,12 @@ In the end it is started and played many times: with random entries, with the sa
 - Most games with random entries have to be lost, and so has the one with the same entry over and over. Whoever looks at what
   is shown and chooses well has to win most games. So the player decides something on every turn, the choices have different
   gains and costs, it shows what is needed to choose, and nothing important happens by itself.
+- No single choice may be the best one all the time. A simple way: before every turn the game shows what the opponent will do
+  next, drawn at random, and each choice is good against some of these moves and bad against others.
 - What a good player needs cannot be skipped, or skipping it makes the end too hard.
-- A test finds out whether the numbers are right: it plays 200 games with random choices and 200 with a simple clever
-  strategy, and expects that less than half of the first and more than half of the second are won."""
+- A test finds out whether the numbers are right. It plays 200 games each with random choices, with one choice over and over
+  (once for every choice), and with a simple strategy that reacts to what is shown. Only the last one wins more than half,
+  and each of the others wins less than half."""
 VARIETY = "Starting it twice gives two different things to deal with, and not only other numbers: "
 
 GOAL_MESSAGE = """\
