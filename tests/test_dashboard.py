@@ -344,6 +344,50 @@ class AppTests(DashboardCase):
         self.assertEqual((output.read_text(), self.git("status", "--porcelain")), ("first\n", ""))
         self.assertTrue(self.project()["merged"])
 
+    def test_the_result_never_replaces_ignored_files(self):
+        """By default git merge overwrites these without a word, and so does a merge that it undoes again."""
+        name, folder = "relaymind-output/task-1.txt", "relaymind-output"
+        with controller(self.repo, routes=[self.route("one", ScriptedAdapter())]) as app:
+            app.plan("demo", ["first"], policy="zero-cost")
+            app.run(1)
+            root, start = Path(self.repo), self.git("rev-parse", "HEAD")
+            commit = ("-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "mine")
+            cases = {"same file": ("*.txt", name), "in an ignored folder": (folder + "/", name),
+                     "a file where the result has a folder": (folder, folder),
+                     "a folder where the result has a file": ("*.log", name + "/x.log")}
+            for case, (pattern, local) in cases.items():
+                for other in (None, "other.md", name):  # Nothing, or a commit of my own that fits or conflicts.
+                    if other == name and local != name:
+                        continue
+                    with self.subTest(case=case, other=other):
+                        self.git("reset", "-q", "--hard", start)
+                        path = root / local
+                        if other:
+                            (root / other).parent.mkdir(exist_ok=True)
+                            (root / other).write_text("committed")
+                            self.git("add", "-f", other)
+                            self.git(*commit)
+                        if other == name:  # Not in my branch any more, but still in my folder.
+                            self.git("rm", "-q", "--cached", name)
+                            self.git(*commit)
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text("mine")
+                        (root / ".git/info/exclude").write_text(pattern + "\n")
+                        head = self.git("rev-parse", "HEAD")
+                        with self.assertRaisesRegex(ValueError, "Nothing was changed"):
+                            app.merge(1)
+                        self.assertEqual((path.read_text(), self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")),
+                                         ("mine", head, ""))
+                        shutil.rmtree(root / folder) if (root / folder).is_dir() else path.unlink()
+            # Out of the way, it fits, also next to work of my own. No trace of the merge folder is left.
+            self.git("reset", "-q", "--hard", start)
+            (root / "other.md").write_text("committed")
+            self.git("add", "other.md")
+            self.git(*commit)
+            app.merge(1)
+            self.assertEqual(((root / name).read_text(), (root / "other.md").read_text()), ("first\n", "committed"))
+            self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
     def test_double_click_starts_once_and_shows_it_again(self):
         shown, pages = threading.Semaphore(0), []
 

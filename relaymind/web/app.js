@@ -242,7 +242,8 @@ function projectPage(project) {
           title: "Put the result into your files?", fields: [], button: "Put into my files",
           text: `${finished ? "" : "Not all tasks are done yet. "}This merges the accepted work into the current branch of the folder. Passing tests do not prove that it is right, so read it first.`,
           send: () => api(inFolder(`projects/${project.id}/merge`), {}) }) }, "Put into my files")),
-      el("small", {}, "With Git: ", el("code", {}, `git merge ${project.ref}`))),
+      el("small", {}, "With Git: ", el("code", {}, `git merge ${project.ref}`),
+        " (unlike the button, this replaces ignored files of the same name without asking)")),
     el("section", {}, el("h2", {}, "What happened"), el("ol", { className: "rows log", tabIndex: 0, dataset: { key: "log" } },
       project.events.map(event => eventRow(event, numbers)))),
   ];

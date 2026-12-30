@@ -49,7 +49,8 @@ On the page you can:
 - **Choose what happens when an AI gets a task wrong twice:** a different model takes over, or it stops for you.
 - **Try a stopped task again**, with a hint that the AI models get to read.
 - **Do a task in any AI chat, or approve a change yourself.** See [below](#use-your-own-ai-chat-or-approve-a-change-yourself).
-- **Read the result and put it into your files.** That merges it into the folder's current branch, and changes nothing if it does not fit.
+- **Read the result and put it into your files.** That merges it into the folder's current branch, and changes nothing if it does not fit
+  or would replace a file that Git does not keep, such as one that `.gitignore` lists. Move or rename that file first then.
 - **Manage AI services:** add, change, turn off or remove them, and see whether each is ready, which data it may see
   and what is left of its quotas. These count the use in the chosen folder only. You confirm the free plan and the terms yourself, for 90 days at a time.
 - **Compare the AI models** with the same exercises. See [below](#compare-the-ai-models).
@@ -138,6 +139,9 @@ can be wrong.
 git log -p HEAD..refs/relaymind/<uuid>     # "ref" in the output of status
 git merge refs/relaymind/<uuid>
 ```
+
+**`git merge` replaces files that `.gitignore` lists without asking**, if the result brings files with the same names.
+The "Put into my files" button does not.
 
 `run --simulate-providers` tries all this without AI: it writes the objective to
 `relaymind-simulated.txt`. Try it with a check such as

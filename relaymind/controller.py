@@ -217,16 +217,14 @@ class Controller:
         if self.repo.git("status", "--porcelain", "--untracked-files=no"):
             raise ValueError("The folder has changes that are not committed yet. Commit or undo them first")
         try:
-            self.repo.git("merge", "--no-edit", "-q", head)
+            merged = self.repo.combine(self.repo.head("HEAD"), head)
+            if merged:
+                self.repo.git("merge", "--ff-only", "--no-overwrite-ignore", "-q", merged)
+                return
+            reason = "Your own files changed in the same places meanwhile"
         except subprocess.CalledProcessError as error:
             reason = (error.stderr or error.stdout).decode(errors="replace").strip()
-            try:
-                self.repo.git("merge", "--abort")
-            except subprocess.CalledProcessError:
-                pass  # Git refused before it started, so there is nothing to undo.
-            else:
-                reason = "Your own files changed in the same places meanwhile"
-            raise ValueError(f"The result does not fit into your files. Nothing was changed. {reason}") from None
+        raise ValueError(f"The result does not fit into your files. Nothing was changed. {reason}")
 
     def retry(self, tid, hint=""):
         """Give a task that stopped with NEEDS_REVIEW new tries, with a hint for the models if there is one."""
