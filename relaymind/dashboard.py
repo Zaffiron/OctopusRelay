@@ -2,6 +2,7 @@
 
 It listens on this computer only. Every request for data needs the key from the address that serve()
 gives out, so neither other websites nor other users of the computer can read or start anything.
+Requests that Tailscale passes on from a phone need the key of an approved device instead. See phone.py.
 """
 
 import hmac
@@ -15,6 +16,7 @@ import sys
 import threading
 import time
 import webbrowser
+from functools import partial
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,6 +26,7 @@ from urllib.request import ProxyHandler, Request as HttpRequest, build_opener
 from . import benchmark, coder, goal, local_server
 from .controller import Coding, controller
 from .folders import browse, choose_in_window, has_folder_window, open_folder
+from .phone import Phone
 from .providers import CLASSIFICATIONS, Request, policy_rejection
 from .repository import inside_windows
 from .revision import add_task, change_task, keep_plan, remove_task, request_plan
@@ -33,6 +36,10 @@ EVENTS_SHOWN = 100
 STOP_SECONDS = 15
 PROBE_SECONDS = 10  # How long an answer about a model server counts. The page asks every two seconds.
 LOADING_SECONDS = 180  # A model needs this long at most until its server answers.
+WAKE_POLL_SECONDS = 2
+PHONE_WAITS = (5, 15, 40)
+# What a phone may not do: end the app, let others in, or open windows on the computer.
+HERE_ONLY = re.compile(r"/api/(stop|code|enter|folders/choose|phone(/.*)?)")
 CHANGES_SHOWN = 400_000
 MAX_BODY_BYTES = 1_048_576  # Pasted answers can be long.
 WEB = Path(__file__).with_name("web")
@@ -195,7 +202,11 @@ class Dashboard(ThreadingHTTPServer):
     def __init__(self, folders, load_routes, *, settings=None, port=0, parallel=2):
         """Without settings, the folders and AI services are fixed."""
         super().__init__(("127.0.0.1", port), Handler)
-        self.folders, self.load_routes, self.settings, self.parallel = list(folders), load_routes, settings, parallel
+        self.folders, self.settings, self.parallel = list(folders), settings, parallel
+        self.load_routes = partial(self._waking, load_routes) if settings else load_routes
+        self.phone = Phone(settings) if settings else None
+        self.starting = threading.Lock()
+        self.coder_failed = False
         self.changing, self.choosing, self.probing = threading.Lock(), threading.Lock(), threading.Lock()
         self.probes = {}  # Port of a model server: (whether it answered, when it was asked).
         self.coder_started = None
@@ -267,19 +278,57 @@ class Dashboard(ThreadingHTTPServer):
         ours = bool(found and found["port"] == port)
         loading = ours and self.coder_started is not None and time.monotonic() - self.coder_started < LOADING_SECONDS
         return {"state": "running" if answered else "starting" if loading else "stopped",
-                "can_start": ours and found["can_start"]}
+                "can_start": ours and found["can_start"], **({"failed": True} if ours and self.coder_failed and not answered else {})}
+
+    def _start_model(self, found):
+        """Start the coder's model unless its server runs or is starting. Return what it was before."""
+        with self.starting:  # A second one would load the model into the memory of the graphics card twice.
+            self.probes.pop(found["port"], None)
+            state = self.model_server(found["port"], found)["state"]
+            if state == "stopped":
+                coder.start(coder.find(self.folders))
+                self.coder_started = time.monotonic()
+            return state
 
     def start_coder(self):
         found = self.coder()
         if not found or not found["can_start"]:
             raise ValueError("Octopus Relay cannot start this model. Start its server yourself")
-        self.probes.pop(found["port"], None)
-        # A second one would load the model into the memory of the graphics card twice.
-        if self.model_server(found["port"], found)["state"] != "stopped":
+        if self._start_model(found) != "stopped":
             raise ValueError("The model server is already running or starting")
-        coder.start(coder.find(self.folders))
-        self.coder_started = time.monotonic()
+        self.coder_failed = False
         return {}
+
+    def _waking(self, load_routes):
+        routes = load_routes()
+        for route in routes:
+            if route.provider == "local":
+                route.adapter.wake = self.wake_model
+        return routes
+
+    def wake_model(self, port):
+        """Before a request to a local model: start its server if this app can, and wait until it answers."""
+        if local_server.answers(port):
+            self.coder_failed = False
+            return
+        found = self.coder()
+        # After a start that did not work, windows must not open again and again. The button tries once more.
+        if self.coder_failed or not found or found["port"] != port or not found["can_start"]:
+            return
+        try:
+            if self._start_model(found) == "running":
+                return
+        except ValueError as error:
+            print(error, flush=True)
+            self.coder_failed = True
+            return
+        while time.monotonic() - self.coder_started < LOADING_SECONDS:
+            if local_server.answers(port):
+                self.probes.pop(port, None)
+                return
+            time.sleep(WAKE_POLL_SECONDS)
+        print("The local model did not start. Look at its window.", flush=True)
+        self.coder_failed = True
 
     def view(self, number, routes=()):
         return controller(self.folder(number), routes=routes, lease=False)
@@ -306,6 +355,10 @@ class Dashboard(ThreadingHTTPServer):
             return None
         if (method, path) == ("POST", "/api/stop"):
             return self.stop()
+        if (method, path) == ("GET", "/api/phone"):
+            return self.phone.state()
+        if method == "POST" and path.startswith("/api/phone/"):
+            return self._change_phone(path.removeprefix("/api/phone/"), body)
         if (method, path) == ("GET", "/api/browse"):
             return browse(query.get("path", [""])[0])
         if (method, path) == ("POST", "/api/folders/choose") and has_folder_window():
@@ -331,6 +384,19 @@ class Dashboard(ThreadingHTTPServer):
                 self.settings.remove_service(body.get("service"))
                 return {}
         return None
+
+    def _change_phone(self, action, body):
+        if action == "code":
+            return self.phone.new_code()
+        if action == "on":
+            self.phone.turn_on(self.server_port)
+        elif action == "off":
+            self.phone.turn_off()
+        elif action == "remove":
+            self.phone.remove(body.get("device"))
+        else:
+            return None
+        return self.phone.state()
 
     def _in_folder(self, method, number, path, body):
         if path == "projects":
@@ -479,23 +545,33 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self, method):
         port = self.server.server_port
         # A website can point its own name at this computer. Its requests still carry that name.
-        if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+        host, phone = (self.headers.get("Host") or "").lower(), self.server.phone
+        away = phone is not None and host in phone.hosts()
+        # Tailscale's Funnel would open the page to the whole internet.
+        if not away and host not in (f"127.0.0.1:{port}", f"localhost:{port}") or self.headers.get("Tailscale-Funnel-Request"):
             return self._send(403, {"error": "This page only answers to its own address"})
         url = urlsplit(self.path)
         if method == "GET" and url.path in PAGES:
             name, kind = PAGES[url.path]
             return self._reply(200, kind, (WEB / name).read_bytes())
-        given = self.headers.get("Authorization", "").encode()
-        allowed = hmac.compare_digest(given, b"Bearer " + self.server.key.encode())
-        entering = (method, url.path) == ("POST", "/api/enter")
+        given = self.headers.get("Authorization", "")
+        # The key of the computer does not work from away, and the key of a phone not here.
+        allowed = phone.knows(given.removeprefix("Bearer ")) if away else hmac.compare_digest(
+            given.encode(), b"Bearer " + self.server.key.encode())
+        entering = (method, url.path) == ("POST", "/api/approve" if away else "/api/enter")
         if not allowed and not entering:
-            return self._send(401, {"error": "This address is from an earlier start. Open Octopus Relay again"})
+            return self._send(401, {"error": "This device is not approved" if away else
+                                    "This address is from an earlier start. Open Octopus Relay again"})
+        if away and HERE_ONLY.fullmatch(url.path):
+            return self._send(403, {"error": "This only works on the computer itself"})
         try:
             body = self._body() if method == "POST" else {}
             if entering:
-                found = self.server.enter(body.get("code"))
+                found = phone.approve(body.get("code"), body.get("name")) if away else self.server.enter(body.get("code"))
             else:
                 found = self.server.answer(method, url.path, parse_qs(url.query), body)
+                if away and url.path == "/api/state":
+                    found = {**found, "away": True, "folder_window": False}
         except subprocess.CalledProcessError as error:
             return self._send(500, {"error": error.stderr.decode(errors="replace").strip() or "A Git command failed"})
         except ValueError as error:
@@ -578,6 +654,22 @@ def stop_running(settings, *, patience=STOP_SECONDS):
     return stopped["runs"] if stopped else []
 
 
+def reopen_phone(server):
+    """After a restart, let the phone in again. Tailscale may still be starting, as after a start of the computer."""
+    for wait in (*PHONE_WAITS, None):
+        if not server.phone.wanted():  # Turned off meanwhile.
+            return
+        try:
+            server.phone.turn_on(server.server_port)
+            print(f"Your phone can open {server.phone.state()['addresses'][0]}", flush=True)
+            return
+        except ValueError as error:
+            if wait is None:
+                print(f"PROBLEM: Your phone cannot connect. {error}", flush=True)
+                return
+            time.sleep(wait)
+
+
 def open_app(settings, *, port, parallel, show=show_page):
     """What a double-click does: start the dashboard and open it. One that is already running is replaced."""
     runs = stop_running(settings)
@@ -589,6 +681,8 @@ def open_app(settings, *, port, parallel, show=show_page):
         server = Dashboard(folders, settings.routes, port=0, **options)
     settings.started(server.server_port, server.key)
     server.go_on(runs)
+    if server.phone.wanted():
+        threading.Thread(target=reopen_phone, args=(server,), daemon=True).start()
 
     def show_and_tell(code):
         # One text in one piece, because the other thread prints too.

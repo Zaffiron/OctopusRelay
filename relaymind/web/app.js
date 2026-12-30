@@ -2,6 +2,8 @@
 // Goals, tasks and reviews were partly written by AI models. All text goes in as text, never as HTML.
 
 const POLL_MS = 2000;
+/** This address belongs to the computer itself. Any other one was opened from a phone. */
+const AT_HOME = ["127.0.0.1", "localhost"].includes(location.hostname);
 let key = location.hash.slice(1);
 const $ = id => document.getElementById(id);
 const shown = {};  // What each part of the page was last built from, so that it changes only with its data.
@@ -22,10 +24,11 @@ async function api(path, body) {
     response = await fetch("/api/" + path, { method: body ? "POST" : "GET", body: body && JSON.stringify(body),
       headers: { Authorization: "Bearer " + key } });
   } catch {
-    throw new Error("Octopus Relay is not running any more. Start it again.");
+    throw new Error(AT_HOME ? "Octopus Relay is not running any more. Start it again."
+      : "Your computer does not answer. Look whether it is awake, Octopus Relay is open and Tailscale is on, here and there.");
   }
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error);
+  if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
   return data;
 }
 
@@ -388,7 +391,8 @@ function providerCard(route) {
   const off = route.entry?.enabled === false;
   if (off) [tone, label] = ["", "Turned off"];
   const server = route.server;
-  if (tone !== "busy" && server?.state === "stopped") [tone, label] = ["warn", "Its model server is not running"];
+  if (tone !== "busy" && server?.state === "stopped") [tone, label] = server.failed ? ["warn", "It did not start. Look at its window, then try again"]
+    : server.can_start ? ["", "Starts when a project needs it"] : ["warn", "Its model server is not running"];
   if (server?.state === "starting") [tone, label] = ["busy", "Loading the model. This can take a minute"];
   const change = (path, body) => event => act(event.currentTarget, path, body);
   return el("section", { className: "provider" },
@@ -847,6 +851,7 @@ async function loadState() {
   $("folder-choice").hidden = !state.folders.length;
   $("add-folder").hidden = !state.editable || !state.folders.length;
   $("new-project").hidden = !state.editable;
+  $("show-phone").hidden = !state.editable || !!state.away;
   $("welcome").hidden = folder !== null;
   if (!state.sandbox) {
     $("sandbox").textContent = state.system === "linux"
@@ -875,6 +880,7 @@ async function poll() {
       if (!quiet) fail();
       quiet = true;
     } catch (error) {
+      if (!AT_HOME && error.status === 401) return approveDevice();  // It was removed on the computer.
       quiet = false;
       fail(error);
     }
@@ -882,7 +888,73 @@ async function poll() {
   setTimeout(poll, POLL_MS);
 }
 
+/** A dialog that shows whether a phone may connect, the way in, and the devices that were approved. */
+async function phoneDialog(change, body = {}) {
+  const dialog = $("dialog"), problem = el("p", { className: "note bad", role: "alert", hidden: true });
+  const attempt = work => async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await work(); } catch (error) { problem.textContent = error.message; problem.hidden = button.disabled = false; }
+  };
+  const go = (path, body) => attempt(() => phoneDialog(path, body));
+  const phone = change ? await api("phone/" + change, body) : await api("phone");
+  const code = el("div", { className: "field", role: "status" });
+  const showCode = attempt(async () => {
+    const found = await api("phone/code", {});
+    code.replaceChildren(el("span", {}, "Code for your phone"), el("strong", { className: "code" }, found.code.replace(/(....)/, "$1 ")),
+      el("small", {}, `It works once, within ${found.minutes} minutes.`));
+  });
+  const steps = phone.on ? [
+    el("ol", { className: "points" }, el("li", {}, "Turn on Tailscale on your phone, signed in to the same account as here."),
+      el("li", {}, "Open this address in its browser: ", el("strong", {}, el("code", {}, phone.addresses[0]))),
+      el("li", {}, "Type the code there.")),
+    el("details", {}, el("summary", {}, "The address does not open"),
+      el("p", {}, "Try the long one: ", el("code", {}, phone.addresses[1]), ". Your browser may call it not secure, but Tailscale encrypts everything on the way."),
+      el("p", {}, "This computer has to be awake, with Octopus Relay open.")),
+    code, el("div", { className: "buttons" }, el("button", { type: "button", className: "action", onclick: event => showCode(event).finally(() => { if (code.childNodes.length) event.target.disabled = false; }) }, "Show a code"),
+      el("button", { type: "button", className: "link", onclick: go("off") }, "Turn it off")),
+  ] : [
+    el("p", {}, "Run your projects from your phone while this computer stays on. The way there is Tailscale, a free app that connects only your own devices. Nothing is opened to the internet."),
+    phone.installed ? el("div", { className: "buttons" }, el("button", { type: "button", className: "action", onclick: go("on") }, "Turn it on")) : [
+      el("ol", { className: "points" }, el("li", {}, link("https://tailscale.com/download", "Install Tailscale"), " on this computer and on your phone."),
+        el("li", {}, "Sign in to the same account on both.")),
+      el("div", { className: "buttons" }, el("button", { type: "button", className: "action", onclick: go() }, "I have done that"))],
+  ];
+  const devices = phone.devices.length ? el("div", { className: "field" }, el("span", {}, "Approved devices"), el("ul", { className: "rows" },
+    phone.devices.map(device => el("li", { className: "device" }, el("span", {}, device.name, " ", el("small", {}, `since ${when(device.added)}`)),
+      el("button", { type: "button", className: "link", ariaLabel: `Remove ${device.name}`, onclick: go("remove", { device: device.id }) }, "Remove"))))) : null;
+  dialog.replaceChildren(el("form", {}, ...[el("h2", { id: "dialog-title" }, "Use Octopus Relay on your phone"), ...steps.flat(), devices, problem,
+    el("div", { className: "buttons" }, el("button", { type: "button", className: "link", onclick: () => dialog.close() }, "Close"))].filter(Boolean)));
+  if (!dialog.open) dialog.showModal();
+}
+
+/** On a phone that is not approved yet: ask for the code. */
+function approveDevice() {
+  const problem = el("p", { className: "note bad", role: "alert", hidden: true });
+  const code = el("input", { name: "code", inputMode: "numeric", autocomplete: "one-time-code", required: true, placeholder: "1234 5678" });
+  const name = el("input", { name: "name", value: /iPad|Tablet/.test(navigator.userAgent) ? "My tablet" : "My phone", required: true, maxLength: 40 });
+  const button = el("button", { className: "action" }, "Connect");
+  $("welcome").replaceChildren(el("h1", {}, "Connect this device"),
+    el("p", {}, "On your computer, open Octopus Relay, choose Phone and then Show a code."),
+    el("form", { className: "entry", onsubmit: async event => {
+      event.preventDefault();
+      button.disabled = true;
+      try {
+        localStorage.setItem("device", (await api("approve", { code: code.value, name: name.value })).key);
+        location.reload();
+      } catch (error) {
+        problem.textContent = error.message;
+        problem.hidden = button.disabled = false;
+      }
+    } }, el("label", { className: "field" }, el("span", {}, "Code"), code),
+    el("label", { className: "field" }, el("span", {}, "Name of this device"), name), problem, button));
+  $("welcome").hidden = false;
+  for (const id of ["projects", "providers", "problem"]) $(id).hidden = true;
+  document.querySelector("header nav").hidden = $("folder-choice").hidden = $("add-folder").hidden = true;
+}
+
 async function start() {
+  if (!AT_HOME) key = localStorage.getItem("device") ?? "";
   if (key.startsWith("once=")) {
     key = (await api("enter", { code: key.slice(5) })).key;
     history.replaceState(null, "", "#" + key);
@@ -892,7 +964,13 @@ async function start() {
   $("new-project").onclick = newProject;
   $("add-folder").onclick = $("first-folder").onclick = () => pickFolder().catch(fail);
   $("folder").onchange = event => { folder = Number(event.target.value); selected = null; loadState().then(() => open(page)).catch(fail); };
-  await loadState();
+  $("show-phone").onclick = () => phoneDialog().catch(fail);
+  try {
+    await loadState();
+  } catch (error) {
+    if (AT_HOME || error.status !== 401) throw error;
+    return approveDevice();
+  }
   open("projects");
   poll();
 }
