@@ -128,7 +128,7 @@ def provider_list(app):
             "priority": route.priority, "context_bytes": route.context_bytes, "enabled": route.enabled,
             "only_reviews": route.only_reviews,
             "accepts": [name for name, reason in refusals.items() if reason is None],
-            "refusal": refusals["public"],
+            "refusal": refusals["open"],
             "privacy": {name: getattr(route.review, name) for name in (
                 "reference", "no_sale", "no_training", "retention_days", "region")} if route.review else None,
             # JSON has no infinity. The simulated routes never expire.

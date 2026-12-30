@@ -337,7 +337,7 @@ function projectPage(project) {
   return [
     el("div", { className: "top" },
       el("div", {}, el("h1", { className: project.goal.length > 120 ? "long" : "" }, project.goal), el("p", { className: "quiet" },
-        `${status}. ${work.length ? `${done} of ${count(work.length, "task")} done.` : "No tasks yet."} Its data is classed as ${project.privacy}.`),
+        `${status}. ${work.length ? `${done} of ${count(work.length, "task")} done.` : "No tasks yet."} Its data is classed as ${level(project.privacy)}.`),
         el("progress", { max: Math.max(1, work.length), value: done, ariaLabel: "Tasks done" })),
       !over && el("button", { type: "button", className: "action" + (label === "Pause" ? " plain" : ""),
         dataset: { key: "action" }, onclick: event => act(event.currentTarget, inFolder(`projects/${project.id}/${action}`)) }, label)),
@@ -398,6 +398,12 @@ function quotaRow(name, quota) {
       el("progress", { max: quota.limit, value: left, ariaLabel: `${name} left` }))];
 }
 
+/** The name of a privacy level in a sentence. */
+const level = name => name === "open" ? "public, also for services that may sell it" : name;
+/** What a service may see. Whoever may see public data may see open data too, so that goes without saying. */
+const seen = accepts => accepts.includes("public") ? `${list(accepts.filter(name => name !== "open"))} data`
+  : accepts.length ? "only projects open to services that may sell data" : "nothing at the moment";
+
 function providerCard(route) {
   let tone = "good", label = "Ready";
   if (route.refusal) [tone, label] = ["warn", `Not used, because ${reason(route.refusal)}`];
@@ -417,7 +423,7 @@ function providerCard(route) {
     el("p", { className: `state ${tone}` }, label),
     el("dl", {},
       Object.entries(route.quotas).map(([name, quota]) => quotaRow(name, quota)),
-      el("dt", {}, "May see"), el("dd", {}, route.accepts.length ? `${list(route.accepts)} data` : "nothing at the moment"),
+      el("dt", {}, "May see"), el("dd", {}, seen(route.accepts)),
       privacy && [el("dt", {}, "Its terms"), el("dd", {}, [privacy.no_sale ? "does not sell data" : "may sell data",
         privacy.no_training ? "does not train on it" : "training not ruled out",
         privacy.retention_days === null ? "storage time not reviewed"
@@ -640,7 +646,7 @@ async function useChat(task, project) {
   again.hidden = true;
   ask({ title: "Use your own AI chat", button: "Check the answer",
     text: el("div", { className: "field" }, el("p", {}, "1. Copy the prompt into any AI chat. "
-      + `It contains the goal and files of this project, which you called ${project.privacy}, so use one that you trust with them.`),
+      + `It contains the goal and files of this project, which you called ${level(project.privacy)}, so use one that you trust with them.`),
       el("textarea", { readOnly: true, textContent: prompt, ariaLabel: "Prompt" }), el("div", { className: "buttons" }, copyButton("Copy the prompt", () => prompt)),
       el("p", {}, "2. Paste its whole answer below. You can close this and come back later."), again),
     fields: [
@@ -671,7 +677,7 @@ function newProject() {
     { name: "goal", label: "What should be done?", type: "textarea", required: true,
       placeholder: "Add discount codes to the shop, with tests" },
     { name: "privacy", label: "How private are this goal and the files in the folder?", type: "select", value: "private",
-      options: [["public", "Public: anyone may see them"], ["private", "Private: only for me"], ["confidential", "Confidential: would do harm if seen"]],
+      options: [["open", "Public: anyone may see them, and AI services may even sell them"], ["public", "Public: anyone may see them, but only AI services that promise not to sell them"], ["private", "Private: only for me"], ["confidential", "Confidential: would do harm if seen"]],
       help: "The AI services get the goal and matching files. Only services approved for this level are used." },
     { name: "check", label: "Which command tests the code?", value: "python3 -m unittest", required: true,
       help: "A change is accepted only if this command passes. It runs cut off from your files and the internet." },
@@ -693,10 +699,14 @@ function newProject() {
 // Under Groq's enforced format this model left out required fields in 5 of 6 code exercises. See the README.
 const LOOSE_FORMAT = /gpt-oss-120b/;
 // These name JSON answers for their free models, and do not say that they enforce the exact form for them.
-const LOOSE_SERVICES = ["requesty", "vaaya"];
+const LOOSE_SERVICES = ["requesty", "vaaya", "zai"];
+// These do not promise that they never sell data, so they get only projects that the person opened to such services.
+const MAY_SELL = ["zai"];
 /** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
 const ROOM = { tokens: 150000, context: 12000, prompt: 3500, completion: 6000 };
-const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 } };
+const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 },
+  // Thinking counts as part of the answer here too. It may be 128,000 tokens long.
+  zai: { tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 } };
 /** Groq's free plan lets Qwen write 1,000 tokens a minute, so an answer may not be longer. That is enough for a review. */
 const ONLY_REVIEWS = v => v.provider === "groq" && /^qwen\//.test(v.model.trim());
 const REVIEWER = { ...ROOM, completion: 1000 };
@@ -706,17 +716,18 @@ const today = () => new Date().toISOString().slice(0, 10);
 /** Change the service named replaces, or add one. An entry without replaces only fills in the form. */
 function editService(entry, replaces) {
   const old = entry ?? {}, { privacy = {}, token_limits = {}, quotas = {} } = old, isNew = !replaces;
-  const cloud = v => v.provider !== "local", personal = v => cloud(v) && v.data !== "public";
+  const cloud = v => v.provider !== "local", isOpen = v => cloud(v) && (MAY_SELL.includes(v.provider) || v.data === "open");
+  const personal = v => cloud(v) && !isOpen(v) && v.data !== "public";
   ask({ title: isNew ? "Add an AI service" : `Change ${old.model}`, button: isNew ? "Add" : "Save", text: isNew && entry
     ? "The rest is filled in from the settings of your coder. Confirm the box below, then choose Add." : isNew
     ? el("p", {}, "Groq is a good start: ", link("https://console.groq.com/keys", "get a free key"), ", then add openai/gpt-oss-120b and openai/gpt-oss-20b. To review them, add qwen/qwen3.8-27b with the same key. It is of another maker. More free services are ",
-      link("https://app.requesty.ai/sign-up", "Requesty"), " and ", link("https://vaaya.ai/free-llm-api/key", "Vaaya"), ". All are free without a card.") : undefined,
+      link("https://app.requesty.ai/sign-up", "Requesty"), " and ", link("https://vaaya.ai/free-llm-api/key", "Vaaya"), ". All are free without a card. For public projects that may even be sold there is also ", link("https://z.ai/manage-apikey/apikey-list", "Z.ai"), ".") : undefined,
   fields: [
     { name: "provider", label: "Service", type: "select", value: old.provider ?? "groq",
-      options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["requesty", "Requesty"], ["vaaya", "Vaaya"], ["local", "A model on this computer"]] },
+      options: [["groq", "Groq"], ["openrouter", "OpenRouter"], ["requesty", "Requesty"], ["vaaya", "Vaaya"], ["zai", "Z.ai (may sell data)"], ["local", "A model on this computer"]] },
     { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b",
-      "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free"],
-      help: "The exact name that the service uses. On OpenRouter and Vaaya it has to end in :free. On Requesty only google/gemma-4-31b-it is accepted." },
+      "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free", "glm-4.7-flash"],
+      help: "The exact name that the service uses. On OpenRouter and Vaaya it has to end in :free. On Requesty only google/gemma-4-31b-it is accepted, and on Z.ai only glm-4.7-flash and glm-4.5-flash." },
     { name: "endpoint", label: "OpenRouter provider", value: old.endpoint, required: true, show: v => v.provider === "openrouter",
       help: "The provider behind the model whose terms you checked, such as name/fp8." },
     { name: "port", label: "Port of the model server", type: "number", min: 1, max: 65535, value: old.port ?? 8080, required: true,
@@ -727,11 +738,14 @@ function editService(entry, replaces) {
       required: isNew, show: cloud, help: "Buy no credit there, and on Vaaya leave \"Keep going on credit\" off."
         + (isNew ? "" : ` Tick this and the next box to extend the review by ${REVIEW_DAYS} days.`) },
     { name: "terms", label: "I read the service's terms today: it does not sell my data and allows use by programs", type: "checkbox",
-      required: isNew, show: cloud, help: "Requesty keeps requests for up to 30 days unless you switch off logging for the key." },
+      required: isNew, show: v => cloud(v) && !isOpen(v), help: "Requesty keeps requests for up to 30 days unless you switch off logging for the key." },
+    { name: "open_terms", label: "I read the service's terms today: it allows use by programs, and I accept that it may sell what it gets", type: "checkbox",
+      required: isNew, show: isOpen, help: "It is used only for projects that you made public also for services that may sell data." },
     { name: "stays", label: "This model runs on this computer, and its server does not pass requests on", type: "checkbox",
       required: isNew, show: v => !cloud(v) },
-    { name: "data", label: "What may it see?", type: "select", value: privacy.approved_classification ?? "public", show: cloud,
-      options: [["public", "Only public projects"], ["private", "Public and private projects"], ["confidential", "Everything, also confidential projects"]] },
+    { name: "data", label: "What may it see?", type: "select", value: privacy.approved_classification ?? "public",
+      show: v => cloud(v) && !MAY_SELL.includes(v.provider),
+      options: [["open", "Only public projects that may be sold"], ["public", "Only public projects"], ["private", "Public and private projects"], ["confidential", "Everything, also confidential projects"]] },
     { name: "no_training", label: "Its terms say that it does not train on my data", type: "checkbox", value: privacy.no_training, required: true, show: personal },
     { name: "retention_days", label: "For how many days does it keep my data?", type: "number", min: 0, value: privacy.retention_days, required: true, show: personal },
     { name: "region", label: "In which country or region?", value: privacy.region, required: true, show: personal },
@@ -754,7 +768,7 @@ function editService(entry, replaces) {
     { name: "prompt", label: "Most tokens for that text", type: "number", min: 1, value: token_limits.prompt, advanced: true },
     { name: "completion", label: "Most tokens per answer", type: "number", min: 1, value: token_limits.completion, advanced: true },
   ], send: v => {
-    const renewed = v.provider === "local" ? v.stays : v.free && v.terms, until = Math.floor(Date.now() / 1000) + REVIEW_DAYS * DAY;
+    const renewed = v.provider === "local" ? v.stays : v.free && (isOpen(v) ? v.open_terms : v.terms), until = Math.floor(Date.now() / 1000) + REVIEW_DAYS * DAY;
     if (!isNew && !renewed && v.provider !== old.provider) throw new Error("Confirm the terms of the new service");
     const review = (part, text) => renewed ? { reference: text, valid_until: until }
       : { reference: old[part].reference, valid_until: old[part].valid_until };
@@ -771,11 +785,11 @@ function editService(entry, replaces) {
       quotas: !cloud(v) ? (old.provider === "local" && old.quotas) || { requests: { limit: 1000, window_seconds: 60 } }
         : { requests: { limit: v.requests, window_seconds: window("requests", 60) }, tokens: { limit: room("tokens"), window_seconds: window("tokens", DAY) } },
       pricing: { ...review("pricing", cloud(v) ? `Free plan confirmed by the owner on ${today()}` : "Runs on this computer"), provider_enforced_free_only: true },
-      privacy: { no_sale: true, automation_allowed: true,
+      privacy: { no_sale: !isOpen(v), automation_allowed: true,
         ...review("privacy", cloud(v) ? `Terms read by the owner on ${today()}` : "Runs on this computer"),
         ...(!cloud(v) ? { approved_classification: "confidential", no_training: true, retention_days: 0,
           subprocessors: "none", region: "this computer", deletion: "nothing is stored elsewhere" }
-        : v.data === "public" ? { approved_classification: "public" }
+        : isOpen(v) ? { approved_classification: "open" } : v.data === "public" ? { approved_classification: "public" }
         : { approved_classification: v.data, no_training: v.no_training, retention_days: v.retention_days,
           subprocessors: v.subprocessors, region: v.region, deletion: v.deletion }) },
     } });

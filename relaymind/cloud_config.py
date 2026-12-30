@@ -6,13 +6,15 @@ import os
 import re
 from pathlib import Path
 
-from .cloud_adapters import GroqAdapter, LocalAdapter, OpenRouterAdapter, RequestyAdapter, VaayaAdapter
+from .cloud_adapters import GroqAdapter, LocalAdapter, OpenRouterAdapter, RequestyAdapter, VaayaAdapter, ZaiAdapter
 from .providers import PolicyEvidence, Quota, Route
 
 GROQ_MODEL = re.compile(r"(?!.*compound)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*", re.IGNORECASE)
 OPENROUTER_FREE_MODEL = re.compile(r"(?!openrouter/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
 # Requesty has no suffix for free models, and its others cost money or let the provider train on requests.
 REQUESTY_FREE_MODELS = {"google/gemma-4-31b-it"}
+# The only text models that Z.ai lists as free. It has no suffix for them either, and does not report a cost.
+ZAI_FREE_MODELS = {"glm-4.7-flash", "glm-4.5-flash"}
 VAAYA_FREE_MODEL = re.compile(r"(?!vaaya/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
 # Ollama passes models with "cloud" in their tag on to its own servers, so those are not local.
 LOCAL_MODEL = re.compile(r"(?!.*cloud)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[a-z0-9_.-]+)?", re.IGNORECASE)
@@ -21,9 +23,10 @@ OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
 
 # The names under which API keys are kept. Models on this computer need none.
 KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY",
-             "requesty": "REQUESTY_API_KEY", "vaaya": "VAAYA_API_KEY"}
-# These count the free requests of all models of an account together.
-SHARED_LIMIT = {"openrouter": "OpenRouter", "requesty": "Requesty", "vaaya": "Vaaya"}
+             "requesty": "REQUESTY_API_KEY", "vaaya": "VAAYA_API_KEY",
+             "zai": "ZAI_API_KEY"}
+# These count the free requests of all models of an account together, or do not say how they count.
+SHARED_LIMIT = {"openrouter": "OpenRouter", "requesty": "Requesty", "vaaya": "Vaaya", "zai": "Z.ai"}
 
 
 def _config_route(entry, key):
@@ -89,6 +92,9 @@ def _config_route(entry, key):
         options = {}
     elif provider == "vaaya" and VAAYA_FREE_MODEL.fullmatch(model):
         adapter_type = VaayaAdapter
+        options = {}
+    elif provider == "zai" and model in ZAI_FREE_MODELS:
+        adapter_type = ZaiAdapter
         options = {}
     elif provider == "local" and LOCAL_MODEL.fullmatch(model):
         port = entry["port"]

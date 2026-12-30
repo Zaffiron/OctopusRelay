@@ -26,7 +26,7 @@ from relaymind.supervisor import PLAN_SCHEMA
 def route_review(provider):
     entry = {
         "provider": provider, "account": "reviewed-test-account",
-        "model": {"groq": "example-groq", "requesty": "google/gemma-4-31b-it"}.get(provider, "example/text:free"),
+        "model": {"groq": "example-groq", "requesty": "google/gemma-4-31b-it", "zai": "glm-4.7-flash"}.get(provider, "example/text:free"),
         "pricing": {"reference": "test pricing evidence", "valid_until": 4_000_000_000,
                     "provider_enforced_free_only": True},
         "privacy": {"reference": "test privacy review", "valid_until": 4_000_000_000,
@@ -57,7 +57,7 @@ class CloudAdapterTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
                         "commit", "--allow-empty", "-qm", "base"], cwd=self.repo, check=True)
         credentials = patch.dict(os.environ, {"GROQ_API_KEY": "test-groq", "OPENROUTER_API_KEY": "test-or",
-                                              "REQUESTY_API_KEY": "test-rq", "VAAYA_API_KEY": "test-va"})
+                                              "REQUESTY_API_KEY": "test-rq", "VAAYA_API_KEY": "test-va", "ZAI_API_KEY": "test-zai"})
         credentials.start()
         self.addCleanup(credentials.stop)
         self.groq = route_review("groq")
@@ -323,6 +323,26 @@ class CloudAdapterTests(unittest.TestCase):
             self.assertEqual((payload.get("reasoning_effort"), payload.get("reasoning_format")), expected)
         with self.assertRaisesRegex(ValueError, "only_reviews"):
             self.routes({**self.groq, "only_reviews": "yes"})
+
+    def test_zai(self):
+        entry = route_review("zai")
+        entry["privacy"] = {**entry["privacy"], "no_sale": False, "approved_classification": "open"}
+        route, = self.routes(entry)
+        with patch("urllib.request.OpenerDirector.open", return_value=self.complete(route.model, content="{}")) as send:
+            self.assertEqual(route.adapter.invoke(route.model, Request("task", "open", "code")).output, b"{}")
+        sent = send.call_args.args[0]
+        payload = json.loads(sent.data)
+        self.assertEqual((sent.full_url, sent.get_header("Authorization")), ("https://api.z.ai/api/paas/v4/chat/completions", "Bearer test-zai"))
+        self.assertEqual((payload["model"], payload["max_tokens"], payload["response_format"]), ("glm-4.7-flash", 128, {"type": "json_object"}))
+        error = HTTPError(route.adapter.url, 429, "", Message(), io.BytesIO(b'{"error":{"code":"1302"}}'))
+        with patch("urllib.request.OpenerDirector.open", side_effect=error), self.assertRaises(ProviderError) as caught:
+            route.adapter.invoke(route.model, Request("task", "open", "code"))
+        self.assertEqual(caught.exception.retry_after, 60)
+        for model in ("glm-4.7", "glm-5.4", "glm-4.7-flashx", "glm-5.3-flash"):
+            with self.subTest(model), self.assertRaisesRegex(ValueError, "Unsupported"):
+                self.routes({**entry, "model": model})
+        with self.assertRaisesRegex(ValueError, "one Z.ai route"):
+            self.routes(entry, {**entry, "model": "glm-4.5-flash"})
 
     def test_two_groq_models_but_one_openrouter_model(self):
         self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)

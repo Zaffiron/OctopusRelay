@@ -171,6 +171,13 @@ python3 -m relaymind --repo /path/to/project run 1 --provider-config routes.json
 classification covers them as well as the goal. It defaults to private, which only
 routes with a matching review accept. Use `public` only for code that may be public.
 
+There are two public levels:
+
+- `public` uses only services that promise not to sell data. They may train on it.
+- `open` also uses services that make no such promise, such as Z.ai. Use it for code that anyone may have, sell or train on.
+
+A service without the promise gets `open` projects and nothing else. Its review says `"no_sale": false` and `"approved_classification": "open"`.
+
 For each task the controller:
 
 1. Runs a trivial command in the [sandbox](#sandboxed-checks), so that no request
@@ -397,8 +404,8 @@ downstream provider or endpoint slug. The operator verifies availability,
 provider-enforced free-only billing, quotas, allowed automation and applicable
 privacy terms, and records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
-bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY` and `VAAYA_API_KEY`, scoped to
-`api.groq.com`, `openrouter.ai`, `router.requesty.ai` and `vaaya.ai` respectively.
+bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY` and `ZAI_API_KEY`, scoped to
+`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai` and `api.z.ai` respectively.
 
 The following example deliberately uses placeholders and expired reviews.
 Replace them only after verifying the actual route. To configure Groq, use
@@ -459,6 +466,10 @@ Replace them only after verifying the actual route. To configure Groq, use
   requests a minute for all models together, no sale of data and no training. DeepInfra runs the models and does not keep
   requests. Vaaya keeps the first 200 characters of your text without contact details and keys. It promises no uptime.
   Buy no credit there and leave "Keep going on credit" off. An answer that does not say how many free tokens are left parks the route.
+- [Z.ai](https://docs.z.ai/guides/overview/pricing) is for `open` projects only. Accepted are `glm-4.7-flash` and `glm-4.5-flash`, the text models that
+  its price list calls free. Terms read on 2026-12-30: it does not train on API requests, except to prevent abuse, keep the service safe or handle
+  feedback. It does not promise not to sell data. It publishes no limits for the free models and reports no cost, so put no credit
+  on the account. Relay asks again after a minute when it refuses without a time. It was not tried live, because no key exists.
 - Requesty was tried live on 2026-12-30: answers take about half a minute, long ones several, and report a cost of 0. A free account
   gets one answer at a time, also from two projects together, and a request goes on after the caller has hung up. Relay therefore
   waits up to 15 minutes for an answer, and 30 seconds when the account is busy. Vaaya accepted a key, but opens its free models

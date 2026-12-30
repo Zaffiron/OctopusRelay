@@ -209,7 +209,7 @@ class ComparisonTests(CodingCase):
                 "answer_wrong_fields": 1, "failed": 5, "right_verdict": 3, "missed_fault": 3})
             self.assertEqual((rows["good/local/echo"]["tokens"], rows["poor/local/echo"]["tokens"]), (7, None))
             self.assertEqual((len(good.requests), len(poor.requests)), (12, 12))
-            self.assertEqual({request.classification for request in good.requests}, {"public"})
+            self.assertEqual({request.classification for request in good.requests}, {"open"})
             self.assertFalse(any("Hidden" in request.text for request in good.requests))
             self.assertEqual(project_list(app), [])
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.git("for-each-ref")), before)

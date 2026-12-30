@@ -30,7 +30,7 @@ LIMITS = sandbox.Limits(seconds=30)
 def start(app):
     """Store a new comparison of every route that may answer now. Return its project."""
     now = app.router.clock()
-    kinds = {route.key: [kind for kind in ("code", "review") if policy_rejection(route, Request("", "public", kind), now) is None]
+    kinds = {route.key: [kind for kind in ("code", "review") if policy_rejection(route, Request("", "open", kind), now) is None]
              for route in app.router.routes}
     routes = [key for key, able in kinds.items() if able]
     if not routes:
@@ -38,7 +38,7 @@ def start(app):
     with transaction(app.db):
         # An older one that is not finished would go on spending quota.
         app.db.execute("UPDATE projects SET paused=1 WHERE policy=?", (POLICY,))
-        pid = app.db.execute("INSERT INTO projects(goal,base,policy,privacy) VALUES('Compare the AI models',?,?,'public')",
+        pid = app.db.execute("INSERT INTO projects(goal,base,policy,privacy) VALUES('Compare the AI models',?,?,'open')",
                              (app.repo.head("HEAD"), POLICY)).lastrowid
         # Exercise by exercise, so that the services take turns.
         app.db.executemany(
@@ -85,7 +85,7 @@ def run_exercise(app, task, project):
 
         def request_for(route):
             room = route.context_bytes - len(exercise.task.encode()) - 2
-            return Request(exercise.task, "public", exercise.kind, context.text(room))
+            return Request(exercise.task, "open", exercise.kind, context.text(room))
 
         answer = app.dispatch(task, request_for, set(), barred)
         if not answer:

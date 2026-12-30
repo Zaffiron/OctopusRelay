@@ -39,7 +39,8 @@ def main():
     plan.add_argument("--step", action="append", default=[],
                       help="set the tasks yourself; without steps, an AI supervisor plans a zero-cost project")
     plan.add_argument("--routing", choices=("offline", "zero-cost"), default="offline")
-    plan.add_argument("--privacy", choices=CLASSIFICATIONS, default="private")
+    plan.add_argument("--privacy", choices=CLASSIFICATIONS, default="private",
+                      help="who may see the goal and files; open is public, also for services that may sell what they get")
     plan.add_argument("--check", metavar="COMMAND",
                       help="let workers change files, and accept a change when this command passes in the sandbox")
     plan.add_argument("--allow", action="append", default=[], metavar="PATH",
