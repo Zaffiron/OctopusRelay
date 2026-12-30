@@ -407,6 +407,14 @@ class CodingTests(CodingCase):
         self.assertNotIn("filler", small.requests[0].context)
         self.assertIn("filler", large.requests[0].context)
 
+    def test_a_small_goal_is_done_in_one_change(self):
+        steps = [{"objective": name, "depends_on": [], "independent_of": [], "acceptance": "seen"} for name in ("one", "two")]
+        worker = CodeWorker({"plan_version": 1, "rationale": "", "risks": [], "tasks": steps}, FIX)
+        with self.app(self.route("one", worker)) as app:
+            app.run(app.plan("a tiny repair", [], policy="zero-cost", supervise=True, coding=Coding(CHECK.split())))
+            self.assertEqual(self.rows(app, "SELECT objective, state FROM tasks WHERE kind='work'"),
+                             [("Do all of this as one change: (1) one (2) two", "COMMITTED")])
+
     def test_worker_code_cannot_reach_the_repository(self):
         attack = answer(("calc.py", "", FIXED + f"import os\nassert not os.path.exists({self.repo!r})\n"
                                                 "assert 'SECRET' not in os.environ\n"))

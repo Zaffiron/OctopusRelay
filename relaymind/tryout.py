@@ -9,6 +9,7 @@ Model output is untrusted: its commands run only in the sandbox, like the code i
 
 import json
 import random
+import re
 import shlex
 import time
 
@@ -27,9 +28,12 @@ RUN_SECONDS = 20
 MAX_TYPED_CHARACTERS = 20000  # If the entries repeat.
 GAMES = 30
 GAME_SECONDS = 5
-GAME_ENTRIES = 500
+GAME_ENTRIES = 3000
 ALL_GAMES_SECONDS = 60
 THOUGHTLESS_GAMES = 5
+
+LEAVE = frozenset({"q", "quit", "exit"})  # Who leaves has not lost.
+WON = re.compile(r"""["']([^"'\n{}]*\b(?:you win|you won|you have won|victory|victorious|congratulations)\b[^"'\n{}]*)""", re.IGNORECASE)
 
 # How the user of a run behaves, and what the model that compares is told about it.
 USERS = {"good": "a user who knows what they do", "thoughtless": "a user who does not think",
@@ -112,13 +116,13 @@ def carry_out(repo, revision, plan, read_only=()):
     def start(command, entered, seconds):
         return sandbox.run(repo, revision, shlex.split(command), entered=entered, limits=sandbox.Limits(seconds=seconds),
                            read_only=read_only)
-    found = []
+    found, plan = [], _countable(plan, _source(repo, revision), start)
     for run in plan["runs"][:1] + plan["runs"]:  # The first one twice, to see what differs.
         run = {**run, "repeat": run["repeat"] or bool(plan["words"])}  # Models forget that a game goes on.
         outcome = start(run["command"], _typed(run), RUN_SECONDS)
         found.append({**run, "status": outcome.status, "exit_code": outcome.exit_code,
                       "output": _shorten(outcome.output.decode(errors="replace"), KEPT_CHARACTERS)})
-    games = _play(plan, start, _source(repo, revision))
+    games = _play(plan, start)
     for run in found if games else ():
         if run["user"] == "mistaken" and _broke(run["status"], run["output"]):
             games.update(broke=games["broke"] + 1, error=run["output"].strip()[-500:])
@@ -136,9 +140,27 @@ def _source(repo, revision):
         path for path, file in files.items() if file.mode in ("100644", "100755") and file.size <= 262144]))
 
 
-def _play(plan, start, source):
+def _countable(plan, source, start):
+    """The plan with the entries and the text of a win that a model forgot or copied wrong, as far as they can be found.
+
+    A model that gives no entries for a game would else switch the count off, and nobody would notice that it is too easy.
+    """
+    words = [word for word in plan["words"] if word.strip().lower() not in LEAVE]
+    won = plan["won"] if plan["won"] in source else ""
+    if not plan["runs"] or not (words or any(run["repeat"] for run in plan["runs"])):
+        return {**plan, "words": words, "won": won}
+    words = words or [line for run in plan["runs"] if run["user"] != "mistaken" for line in dict.fromkeys(run["input"].splitlines())
+                      if line.strip() and line.strip().lower() not in LEAVE][:MAX_WORDS]
+    if not won and (found := WON.search(source)):
+        # A greeting such as "Fight for victory!" is there before anybody played.
+        greeting = start(plan["runs"][0]["command"], "", GAME_SECONDS).output.decode(errors="replace")
+        won = "" if found[1].strip() in greeting else found[1].strip()
+    return {**plan, "words": words, "won": won}
+
+
+def _play(plan, start):
     """Play with random entries, and like a user who does not think. Return how the games ended, or None if nobody can tell."""
-    if not plan["runs"] or not plan["words"] or not plan["won"] or plan["won"] not in source:
+    if not plan["runs"] or not plan["words"] or not plan["won"]:
         return None
     thoughtless = next((run for run in plan["runs"] if run["user"] == "thoughtless"), None)
     count = {"played": 0, "won": 0, "lost": 0, "broke": 0, "thoughtless": 0, "thoughtless_won": 0, "error": ""}

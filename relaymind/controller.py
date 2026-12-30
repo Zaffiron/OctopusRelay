@@ -18,7 +18,7 @@ from .revision import next_version, pending, remaining, replace_open_tasks
 from .review import MAX_INVALID_REVIEWS, ReviewError, as_feedback, model_name, parse_review, review_rules
 from .routing import Router
 from .store import StaleTask, connect, event, is_current, transaction
-from .supervisor import (MAX_INVALID_DECISIONS, MAX_PROPOSALS, MAX_REJECTED_PROPOSALS, ProposalError, as_material,
+from .supervisor import (MAX_INVALID_DECISIONS, MAX_PROPOSALS, MAX_REJECTED_PROPOSALS, ProposalError, as_material, as_one_task,
                          needs, parse_proposal)
 
 
@@ -827,6 +827,8 @@ class Controller:
 
     def _accept_proposal(self, task, coding, supervisor, proposal, attempt=None):
         """The plan, its tasks and their events are accepted together or not at all."""
+        if coding and next_version(self.db, task["project"]) == 1:
+            proposal = as_one_task(proposal, self.project(task["project"])["goal"])
         with transaction(self.db):
             self.db.execute("INSERT INTO plans VALUES(?,?,?,?,?)",
                             (task["project"], next_version(self.db, task["project"]), task["id"], supervisor, json.dumps(proposal)))

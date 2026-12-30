@@ -33,6 +33,9 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(game["requirements"], [*WANTED["requirements"], goal.FAILURE + "It dies", goal.VARIETY + "Rooms"])
         bare = goal.parse_list(json.dumps({**LISTED, "is_contest": True}).encode())["requirements"][-1]
         self.assertTrue(bare.startswith(goal.FAILURE) and len(bare) > len(goal.FAILURE))
+        forgotten = json.dumps(LISTED).encode()
+        self.assertTrue(goal.parse_list(forgotten, "a game with one boss")["requirements"][-1].startswith(goal.FAILURE))
+        self.assertEqual(goal.parse_list(forgotten, "a tool for a bossy user"), WANTED)
         self.refuse(goal.parse_list, {
             "answer_not_json": [b"", b"\xff", b"[" * 60000],
             "goal_check_wrong_fields": [

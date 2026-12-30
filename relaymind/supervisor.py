@@ -1,6 +1,7 @@
 """The planning request and the strict check of a supervisor's answer. Model output is untrusted."""
 
 import json
+import re
 
 from .providers import CREDENTIAL_MARKER
 
@@ -8,6 +9,7 @@ MAX_TASKS = 20
 MAX_OBJECTIVE_BYTES = 1024
 MAX_PROPOSAL_BYTES = 65536
 MAX_NOTE_CHARACTERS = 4000
+SMALL = re.compile(r"\b(?:tiny|small|little|mini|minimal)\b", re.IGNORECASE)
 # Rejected proposals allowed for one plan, across all routes and runs.
 MAX_REJECTED_PROPOSALS = 3
 # With consensus, up to this many models propose a plan of their own before one decides.
@@ -111,6 +113,21 @@ def parse_proposal(output, version):
             _require(isinstance(others, list) and all(type(n) is int and 1 <= n < number for n in others)
                      and len(set(others)) == len(others), "proposal_invalid_dependency")
     return proposal
+
+
+def as_one_task(proposal, goal):
+    """Join the steps of a plan if the goal calls itself small and one task can hold them. Else return the plan as it is.
+
+    Models cut a tiny game into five layers, also when the rules say one to three tasks. Then the first steps make
+    parts that cannot be tried yet, and the numbers of a game are spread over answers that do not see each other.
+    """
+    tasks = proposal["tasks"]
+    objective = "Do all of this as one change: " + " ".join(f"({n}) {t['objective']}" for n, t in enumerate(tasks, 1))
+    acceptance = " ".join(f"({n}) {t['acceptance']}" for n, t in enumerate(tasks, 1))
+    if len(tasks) < 2 or not SMALL.search(goal) or len(objective.encode()) > MAX_OBJECTIVE_BYTES or not _note(acceptance):
+        return proposal
+    return {**proposal, "tasks": [{"objective": objective, "acceptance": acceptance, "depends_on": [], "independent_of": []}],
+            "rationale": f"Relay joined {len(tasks)} steps into one, because the goal is small. {proposal['rationale']}"}
 
 
 def needs(proposal):

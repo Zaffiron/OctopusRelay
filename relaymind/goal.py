@@ -8,6 +8,7 @@ and stop the project for the person, but it can never let a change through.
 """
 
 import json
+import re
 import shlex
 
 from . import tryout
@@ -55,6 +56,7 @@ LIST_SCHEMA = object_schema(requirements={"type": "array", "items": {"type": "st
                             is_contest={"type": "boolean"}, failure={"type": "string"},
                             is_random={"type": "boolean"}, variety={"type": "string"})
 # Models leave these two out of their lists, or word them so that a fake passes. So they are asked for by name.
+FIGHT = re.compile(r"\b(?:rogue\w*|dungeons?|rpg|boss(?:es)?|battles?|fights?|fighting|enem(?:y|ies)|monsters?|shooter|survival)\b", re.IGNORECASE)
 FAILURE = "A player who does not think about what they enter loses: "
 EASY = ("Players who did not think won most of the time. Give the player real choices, and make opponents "
         "strong enough that those choices decide who wins. It must stay possible to win.")
@@ -127,8 +129,11 @@ def _read(output, schema, valid):
     return found
 
 
-def parse_list(output):
-    """Return {"requirements": [sentence, ...]}, where failure and variety are sentences like the others."""
+def parse_list(output, asked=""):
+    """Return {"requirements": [sentence, ...]}, where failure and variety are sentences like the others.
+
+    asked is what the user wrote. Something with a boss can be lost, also if the model forgot to say so.
+    """
     def fine(item):
         return _note(item) and len(item) <= SHOWN_CHARACTERS and not CREDENTIAL_MARKER.search(item)
     extra = (("is_contest", "failure", FAILURE, "that ends the game in defeat."),
@@ -138,6 +143,7 @@ def parse_list(output):
         and all(map(fine, found["requirements"])) and all(
             type(found[applies]) is bool and (found[text] == "" or not found[applies] or fine(found[text])) and isinstance(found[text], str)
             for applies, text, *_ in extra)))
+    found["is_contest"] = found["is_contest"] or bool(FIGHT.search(asked))
     return {"requirements": found["requirements"] + [
         title + (found[text].strip() or usual) for applies, text, title, usual in extra if found[applies]]}
 
@@ -276,7 +282,7 @@ def _list(app, project, task, state):
 
     def request_for(route):
         return Request(task["objective"], project["privacy"], "list", text[:max(0, min(4000, route.context_bytes // 4))])
-    answer = _answers(app, task, request_for, set(), parse_list)
+    answer = _answers(app, task, request_for, set(), lambda output: parse_list(output, project["goal"]))
     if not answer:
         return False
     route, attempt, found = answer

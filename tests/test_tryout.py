@@ -100,10 +100,26 @@ class TryTests(RepositoryCase):
 
     def test_no_count_without_a_sure_sign_of_winning(self):
         # The first is not in the code like this.
-        for life, changes in enumerate(({"won": "You win"}, {"won": ""}, {"words": []}), 5):
+        for life, changes in enumerate(({"won": "You win"}, {"won": ""}), 5):
             self.assertIsNone(self.carry_out(plan(**changes), life)["games"])
         self.assertEqual(self.carry_out(tryout.NOTHING, 9), {"runs": [], "games": None})
         self.assertEqual(tryout.as_rule({"runs": [], "games": None}, 4000), [])
+
+    def test_a_forgotten_part_of_the_plan_does_not_switch_the_count_off(self):
+        self.commit({"game.py": """{greeting}
+for left in range(9, 0, -1):
+    if input("go on> ") == "q":
+        break
+else:
+    print('You won!')
+""".format(greeting="print('Hello')")})
+        repo = Repository(self.repo)
+        runs = [{"user": "good", "command": COMMAND, "input": "go\nq", "repeat": True}]
+        with patch.object(tryout, "GAMES", 3):
+            count = tryout.carry_out(repo, repo.head("HEAD"), {"runs": runs, "words": [], "won": "You win"})["games"]
+            self.assertEqual((count["played"], count["won"]), (3, 3))
+            self.commit({"game.py": "print('Fight for victory!')\ninput('You won!')\n"})
+            self.assertIsNone(tryout.carry_out(repo, repo.head("HEAD"), {"runs": runs, "words": [], "won": ""})["games"])
 
     def test_a_tool_reads_its_input_once(self):
         self.commit({"up.py": "import sys\nprint(sys.stdin.read().upper())\n"})
