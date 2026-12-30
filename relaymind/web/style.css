@@ -90,6 +90,7 @@ details li { margin: .25rem 0 .25rem 1.25rem; font-size: .875rem; }
 section > .buttons { margin: .5rem 0; }
 .field > .buttons { margin: .25rem 0 .75rem; }
 .task .buttons { margin-top: .5rem; }
+.points { padding-left: 1.25rem; margin: 0 0 .5rem; }
 .buttons { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; }
 dialog { width: min(40rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 1.5rem; border: 1px solid var(--line);
   border-radius: .75rem; background: var(--panel); color: var(--ink); overflow: auto; }

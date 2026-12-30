@@ -91,7 +91,7 @@ def main():
     replan = commands.add_parser("replan", help="have an AI make a new plan for all that is not done, with the next run")
     replan.add_argument("project", type=int)
     replan.add_argument("wish", help="what the new plan should do differently")
-    keep = commands.add_parser("keep-plan", help="give up on a new plan that is not there yet")
+    keep = commands.add_parser("keep-plan", help="give up on a new plan that is not there yet, or take the finished result as it is")
     keep.add_argument("project", type=int)
     checking = commands.add_parser("check", help="run a command on a copy of a commit, in a sandbox")
     checking.add_argument("shell_words", metavar="command",

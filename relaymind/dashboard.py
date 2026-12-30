@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request as HttpRequest, build_opener
 
-from . import benchmark
+from . import benchmark, goal
 from .controller import Coding, controller
 from .folders import browse, choose_in_window, has_folder_window, open_folder
 from .providers import CLASSIFICATIONS, Request, policy_rejection
@@ -63,6 +63,10 @@ def project_status(app, pid):
     supervised = {"plans": plans} if plans else {}
     if removed := [{"id": task["id"], "objective": task["objective"]} for task in tasks if task["kind"] == "removed"]:
         supervised["removed"] = removed
+    if found := goal.expected(app.db, pid):
+        supervised["expected"] = found
+    if found := goal.latest(app.db, pid):
+        supervised["goal_check"] = found
     tasks = [task for task in tasks if task["kind"] != "removed"]
     stored = app.project(pid)
     return {**stored, **supervised, "coding": json.loads(stored["coding"]) if stored["coding"] else None,
@@ -84,6 +88,9 @@ def project_view(app, pid):
         # Only code projects store their evidence as JSON.
         task["evidence"] = json.loads(task["evidence"]) if status["coding"] and task["evidence"] else None
     status["merged"] = any(task["state"] == "COMMITTED" for task in status["tasks"]) and app.merged(pid)
+    # Without this, the project looks finished until the check begins.
+    status["goal_open"] = bool(status["coding"]) and (goal.due(app, app.project(pid), Coding(**status["coding"])) or any(
+        task["kind"] == "goal" and task["state"] != "ACCEPTED" for task in status["tasks"]))
     events = app.db.execute("SELECT * FROM events WHERE project=? ORDER BY seq DESC LIMIT ?", (pid, EVENTS_SHOWN))
     status["events"] = [{**row, "payload": json.loads(row["payload"])} for row in events]
     return status
@@ -93,7 +100,7 @@ def project_list(app):
     rows = app.db.execute(
         """SELECT projects.id, goal, paused, count(tasks.id) AS tasks,
                   coalesce(sum(tasks.state='COMMITTED'), 0) AS done, coalesce(sum(tasks.state IN ('NEEDS_REVIEW', 'MANUAL')), 0) AS stuck
-           FROM projects LEFT JOIN tasks ON tasks.project=projects.id AND (kind='work' OR tasks.state='NEEDS_REVIEW')
+           FROM projects LEFT JOIN tasks ON tasks.project=projects.id AND (kind='work' OR tasks.state='NEEDS_REVIEW' OR kind='goal' AND tasks.state!='ACCEPTED')
            WHERE policy!=? GROUP BY projects.id ORDER BY projects.id DESC""", (benchmark.POLICY,))
     return [dict(row) for row in rows]
 

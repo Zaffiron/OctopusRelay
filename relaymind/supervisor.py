@@ -29,8 +29,12 @@ Reply with one JSON object only, with exactly these keys:
     For example, if tasks 1 and 2 add unrelated modules and task 3 uses both, task 2 has depends_on []
     and independent_of [1], and task 3 has depends_on [1, 2] and independent_of []
   "acceptance": how to tell that the task is done
+    as something that can be seen when the result is used. Tests alone are not enough
 "rationale": why the work is split this way
 "risks": a list of unresolved risks, or []
+Do not make the goal smaller. Everything it asks for, with what its words normally mean, belongs to some task and its
+"acceptance". A worker does not see your thoughts, so say it there: a "game" needs a way to play it and to lose it,
+"procedural" needs results that differ from run to run. Do not add what the goal does not ask for.
 Never include passwords, keys or other secrets."""
 
 

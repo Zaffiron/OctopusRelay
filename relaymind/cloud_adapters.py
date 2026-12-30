@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .changes import CODE_MESSAGE, CODE_SCHEMA
+from .goal import GOAL_MESSAGE, GOAL_SCHEMA, LIST_MESSAGE, LIST_SCHEMA
 from .providers import ProviderError, Result, RouteSafetyError
 from .review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from .supervisor import PLAN_MESSAGE, PLAN_SCHEMA
@@ -21,7 +22,8 @@ SYSTEM_MESSAGE = (
 )
 # Requests that ask for JSON, by kind: the instructions and the shape of the answer.
 STRUCTURED = {"plan": (PLAN_MESSAGE, PLAN_SCHEMA), "code": (CODE_MESSAGE, CODE_SCHEMA),
-              "review": (REVIEW_MESSAGE, REVIEW_SCHEMA)}
+              "review": (REVIEW_MESSAGE, REVIEW_SCHEMA), "list": (LIST_MESSAGE, LIST_SCHEMA),
+              "goal": (GOAL_MESSAGE, GOAL_SCHEMA)}
 
 
 def response_format(kind, plan_format):
@@ -36,7 +38,7 @@ def response_format(kind, plan_format):
 OVERHEAD = {kind: len(message.encode()) + len(json.dumps(response_format(kind, "json_schema")))
             for kind, (message, _) in STRUCTURED.items()}
 # Writing and judging code takes longer than the short answers of other requests.
-TIMEOUT_SECONDS = {"code": 180, "review": 180}
+TIMEOUT_SECONDS = {"code": 180, "review": 180, "goal": 180}
 # OpenRouter's longest limit is one day. A later reset time is not credible.
 MAX_RESET_SECONDS = 2 * 86400
 
@@ -62,7 +64,7 @@ def retry_after(value, now):
 
 class ChatAdapter:
     completion_limit_field = "max_completion_tokens"
-    timeouts = {"work": 30, "plan": 30, **TIMEOUT_SECONDS}
+    timeouts = {"work": 30, "plan": 30, "list": 60, **TIMEOUT_SECONDS}
 
     def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit,
                  plan_format="json_object"):
@@ -239,7 +241,7 @@ class LocalAdapter(ChatAdapter):
 
     completion_limit_field = "max_tokens"
     # Without a graphics card, a long answer takes many minutes.
-    timeouts = dict.fromkeys(("work", "plan", "code", "review"), 1800)
+    timeouts = dict.fromkeys(("work", "plan", "code", "review", "list", "goal"), 1800)
 
     def __init__(self, *, port, **kwargs):
         super().__init__(**kwargs)

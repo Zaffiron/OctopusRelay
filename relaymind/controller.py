@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import PurePosixPath
 
-from . import benchmark, sandbox
+from . import benchmark, goal, sandbox
 from .changes import MAX_REJECTED_CHANGES, STUCK_AFTER, ChangeError, apply_changes, parse_answer
 from .context import Context, looks_secret, without_secrets
 from .manual import CHAT, PERSON, answer_in, chat_route, prompt
@@ -17,7 +17,7 @@ from .repository import Repository
 from .revision import next_version, pending, remaining, replace_open_tasks
 from .review import MAX_INVALID_REVIEWS, ReviewError, as_feedback, model_name, parse_review, review_rules
 from .routing import Router
-from .store import connect, event, is_current, transaction
+from .store import StaleTask, connect, event, is_current, transaction
 from .supervisor import (MAX_INVALID_DECISIONS, MAX_PROPOSALS, MAX_REJECTED_PROPOSALS, ProposalError, as_material,
                          needs, parse_proposal)
 
@@ -86,10 +86,6 @@ def controller(directory, *, routes=(), clock=None, jitter=None, lease=True):
             yield Controller(repo, db, Router(db, routes, **options))
         finally:
             db.close()
-
-
-class StaleTask(ValueError):
-    """Someone else changed the task since it was read."""
 
 
 class Controller:
@@ -749,7 +745,7 @@ class Controller:
             context = Context(self.repo, self.repo.files(self._newest(project)), goal=project["goal"],
                               task=project["goal"], check=shlex.join(coding.check), rules=[
                                   *CODE_PLAN_RULES, *coding.rules(), *([HINT + task["hint"]] if task["hint"] else []),
-                                  *remaining(self, task), *material])
+                                  *goal.as_rule(self.db, project["id"]), *remaining(self, task), *material])
 
         def request_for(route):
             room = route.context_bytes - len(task["objective"].encode()) - 2
@@ -925,10 +921,16 @@ class Controller:
             self.requeue_interrupted(task)
             if task["state"] == "PREPARED":
                 self.reconcile(task, ref)
+        if not project["paused"] and goal.due(self, project, coding):
+            goal.compare(self, project, coding)
+            if not pending(self.db, pid) and not any(task["state"] != "COMMITTED" for task in tasks()):
+                return
         if planning := pending(self.db, pid):
             task = dict(planning)
             self.requeue_interrupted(task)
             if project["paused"] or task["state"] == "NEEDS_REVIEW":
+                return
+            if not goal.understand(self, project, coding):
                 return
             try:
                 self.supervise(task, project, coding)
@@ -969,6 +971,9 @@ class Controller:
             run_all(next_tasks, self._worker(project, coding), limit=parallel, stop=self.traffic.stop)
         self._project_head(project)
         if (planning := pending(self.db, pid)) and planning["state"] == "QUEUED" and not self.project(pid)["paused"]:
+            return True if single_step else self.run(pid, parallel=parallel)
+        project = self.project(pid)
+        if not project["paused"] and goal.due(self, project, coding):
             return True if single_step else self.run(pid, parallel=parallel)
         return single_step and any(task["state"] == "COMMITTED" for task in started) and any(
             task["state"] != "COMMITTED" for task in tasks())

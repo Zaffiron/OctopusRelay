@@ -5,6 +5,7 @@ which changes here finds out by the task's fence, drops it, and reads it again.
 """
 
 from .context import without_secrets
+from .goal import settle
 from .providers import CREDENTIAL_MARKER
 from .store import event, transaction
 
@@ -119,6 +120,7 @@ def add_task(app, pid, objective, acceptance="", needs=(), before=()):
             _editable(work[other])
             order.setdefault(other, set()).add(tid)
         _check_order(order)
+        settle(app.db, pid)
         for changed in (tid, *before):
             _set_needs(app, changed, order[changed])
         for other in before:
@@ -202,6 +204,7 @@ def request_plan(app, pid, wish):
         for task in work.values():
             if task["state"] == "MANUAL":
                 _editable(task)
+        settle(app.db, pid)
         # These would otherwise still wake up a run that waits for their quota.
         app.db.execute("UPDATE tasks SET state='QUEUED', retry_at=NULL, fence=fence+1 WHERE project=? AND kind='work' "
                        "AND state IN ('RETRY_WAIT', 'BLOCKED')", (pid,))
@@ -212,9 +215,15 @@ def request_plan(app, pid, wish):
 
 
 def keep_plan(app, pid):
-    """Give up on a new plan that is not there yet, and go on with the old one."""
+    """Give up on a new plan that is not there yet, and go on with the old one.
+
+    Without one, take the finished result as it is, although a check found something missing or is still open.
+    """
     with transaction(app.db):
         task = pending(app.db, pid)
+        if not task and settle(app.db, pid):
+            event(app.db, pid, "GOAL_SETTLED")
+            return
         if not task or not _work(app, pid):
             raise ValueError("No new plan is being made")
         if task["state"] not in EDITABLE:
@@ -254,4 +263,4 @@ def remaining(app, task):
         return []
     return [without_secrets("\n".join([
         REMAINING_RULE, "Finished:", *(done or ["- nothing"]), "Open tasks of the earlier plan:", *(open_ or ["- none"]),
-        "The person in charge wants this from the new plan: " + task["acceptance"]]))]
+        "This is wanted from the new plan: " + task["acceptance"]]))]
