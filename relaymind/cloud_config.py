@@ -6,18 +6,24 @@ import os
 import re
 from pathlib import Path
 
-from .cloud_adapters import GroqAdapter, LocalAdapter, OpenRouterAdapter
+from .cloud_adapters import GroqAdapter, LocalAdapter, OpenRouterAdapter, RequestyAdapter, VaayaAdapter
 from .providers import PolicyEvidence, Quota, Route
 
 GROQ_MODEL = re.compile(r"(?!.*compound)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*", re.IGNORECASE)
 OPENROUTER_FREE_MODEL = re.compile(r"(?!openrouter/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
+# Requesty has no suffix for free models, and its others cost money or let the provider train on requests.
+REQUESTY_FREE_MODELS = {"google/gemma-4-31b-it"}
+VAAYA_FREE_MODEL = re.compile(r"(?!vaaya/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
 # Ollama passes models with "cloud" in their tag on to its own servers, so those are not local.
 LOCAL_MODEL = re.compile(r"(?!.*cloud)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[a-z0-9_.-]+)?", re.IGNORECASE)
 OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
 
 
 # The names under which API keys are kept. Models on this computer need none.
-KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY",
+             "requesty": "REQUESTY_API_KEY", "vaaya": "VAAYA_API_KEY"}
+# These count the free requests of all models of an account together.
+SHARED_LIMIT = {"openrouter": "OpenRouter", "requesty": "Requesty", "vaaya": "Vaaya"}
 
 
 def _config_route(entry, key):
@@ -75,6 +81,12 @@ def _config_route(entry, key):
             raise ValueError("OpenRouter requires a single reviewed downstream provider slug")
         adapter_type = OpenRouterAdapter
         options = {"endpoint": endpoint}
+    elif provider == "requesty" and model in REQUESTY_FREE_MODELS:
+        adapter_type = RequestyAdapter
+        options = {}
+    elif provider == "vaaya" and VAAYA_FREE_MODEL.fullmatch(model):
+        adapter_type = VaayaAdapter
+        options = {}
     elif provider == "local" and LOCAL_MODEL.fullmatch(model):
         port = entry["port"]
         if type(port) is not int or not 0 < port < 65536:
@@ -121,8 +133,9 @@ def routes_from(entries, key):
             raise ValueError(f"Invalid provider review at entry {index}. {error}") from None
         except (KeyError, TypeError, AttributeError, OverflowError):
             raise ValueError(f"Invalid provider review at entry {index}") from None
-    # Groq limits each model by itself. OpenRouter's free limit covers all free models of an account
-    # together, which separate quotas per route cannot express.
-    if sum(route.provider == "openrouter" for route in routes) > 1:
-        raise ValueError("Configure at most one OpenRouter route")
+    # Groq limits each model by itself. A limit that covers all free models of an account together
+    # cannot be expressed by separate quotas per route.
+    for provider, name in SHARED_LIMIT.items():
+        if sum(route.provider == provider for route in routes) > 1:
+            raise ValueError(f"Configure at most one {name} route")
     return routes
