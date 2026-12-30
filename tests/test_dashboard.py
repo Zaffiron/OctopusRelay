@@ -268,7 +268,7 @@ class AppTests(AppCase):
         secret = "gsk_" + "a" * 30
         self.ask("POST", "/api/services", {"entry": self.entry(), "key": secret})
         self.ask("POST", "/api/services", {"entry": self.entry("openai/gpt-oss-120b")})
-        self.assertEqual([route["accepts"] for route in self.services()], [["public"]] * 2)
+        self.assertEqual([route["accepts"] for route in self.services()], [["open", "public"]] * 2)
         files = {path.name: path for path in self.settings.directory.iterdir()}
         self.assertEqual(set(files), {"keys.json", "services.json"})
         self.assertEqual({path.stat().st_mode & 0o777 for path in files.values()}, {0o600})
@@ -627,6 +627,7 @@ class ProviderTests(DashboardCase):
             self.route("expired", ScriptedAdapter(), free_until=now - 1),
             self.route("keyless", ScriptedAdapter(), enabled=False),
             self.route("public", ScriptedAdapter(), review=terms),
+            self.route("seller", ScriptedAdapter(), review=replace(terms, no_sale=False, approved_classification="open")),
             self.route("judge", ScriptedAdapter(), only_reviews=True),
         ]
         self.plan("first")
@@ -636,7 +637,7 @@ class ProviderTests(DashboardCase):
         data = self.ask("GET", "/api/folders/0/providers")
         found = {route["provider"]: route for route in data["providers"]}
         self.assertEqual([route["provider"] for route in data["providers"]][:3], ["refused", "limited", "used"])
-        self.assertEqual(found["used"]["accepts"], ["public", "private"])
+        self.assertEqual(found["used"]["accepts"], ["open", "public", "private"])
         self.assertEqual(found["used"]["quotas"]["requests"]["used"], 1)
         self.assertEqual(found["used"]["quotas"]["tokens"]["used"], 2)
         self.assertAlmostEqual(found["used"]["quotas"]["tokens"]["frees_at"], now + 60, delta=15)
@@ -644,7 +645,8 @@ class ProviderTests(DashboardCase):
         self.assertEqual(found["refused"]["disabled_reason"], "access_denied")
         self.assertEqual((found["expired"]["refusal"], found["expired"]["accepts"]), ("free_route_unverified", []))
         self.assertEqual(found["keyless"]["refusal"], "disabled")
-        self.assertEqual(found["public"]["accepts"], ["public"])
+        self.assertEqual(found["public"]["accepts"], ["open", "public"])
+        self.assertEqual((found["seller"]["accepts"], found["seller"]["refusal"]), (["open"], None))
         self.assertEqual((found["judge"]["only_reviews"], found["judge"]["refusal"]), (True, None))
         self.assertEqual(found["public"]["quotas"]["tokens"], {"limit": 50, "window_seconds": 60, "used": 0, "frees_at": None})
 

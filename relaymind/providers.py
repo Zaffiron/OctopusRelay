@@ -4,7 +4,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Mapping, Protocol
 
-CLASSIFICATIONS = ("public", "private", "confidential", "secret")
+# From the least to the most protected. "open" is public data that a service may even sell. All others need its promise not to.
+CLASSIFICATIONS = ("open", "public", "private", "confidential", "secret")
 CREDENTIAL_KEYS = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|gsk_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|"
@@ -113,12 +114,13 @@ def policy_rejection(route, request, now):
         return "secret_or_unclassified"
     review = route.review
     if (not review or not review.reference.strip() or not now < review.valid_until
-            or review.no_sale is not True or review.automation_allowed is not True
+            or review.no_sale is not True and review.approved_classification != "open"
+            or review.automation_allowed is not True
             or review.approved_classification not in CLASSIFICATIONS[:-1]):
         return "privacy_unverified"
     if CLASSIFICATIONS.index(request.classification) > CLASSIFICATIONS.index(review.approved_classification):
         return "classification_not_approved"
-    if request.classification != "public" and (
+    if request.classification not in ("open", "public") and (
         review.no_training is not True or type(review.retention_days) is not int or review.retention_days < 0
         or not all((review.subprocessors, review.region, review.deletion))
     ):

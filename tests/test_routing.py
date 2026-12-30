@@ -148,6 +148,7 @@ class RoutingTests(unittest.TestCase):
                 raise AssertionError("Policy must run first")
 
         approved = self.route("provider", UntouchableAdapter())
+        may_sell = replace(approved, review=replace(approved.review, no_sale=False, approved_classification="open"))
         cases = [
             (replace(approved, free_models=frozenset({"another-model"})), "private", "demo",
              "free_route_unverified"),
@@ -159,6 +160,11 @@ class RoutingTests(unittest.TestCase):
             (replace(approved, review=replace(approved.review, no_training=False)), "private", "demo",
              "private_data_terms_unverified"),
             (approved, "confidential", "demo", "classification_not_approved"),
+            (may_sell, "public", "demo", "classification_not_approved"),
+            (may_sell, "private", "demo", "classification_not_approved"),
+            (replace(approved, review=replace(may_sell.review, approved_classification="public")), "open", "demo", "privacy_unverified"),
+            (replace(may_sell, review=replace(may_sell.review, automation_allowed=False)), "open", "demo", "privacy_unverified"),
+            (may_sell, "open", "api_key=example", "secret_or_unclassified"),
             (approved, "secret", "demo", "secret_or_unclassified"),
             (approved, "public", "api_key=example", "secret_or_unclassified"),
             (replace(approved, quotas={}), "public", "demo", "quota_unknown"),
@@ -174,6 +180,15 @@ class RoutingTests(unittest.TestCase):
                 ).fetchone()[0]
                 self.assertEqual(json.loads(payload)["reason"], reason)
                 self.assertNotIn("api_key=example", payload)
+
+    def test_an_open_project_uses_services_with_and_without_the_promise_not_to_sell(self):
+        for changes in ({"no_sale": False, "approved_classification": "open"}, {"approved_classification": "public", "no_training": False}):
+            route = self.route("provider", ScriptedAdapter())
+            route = replace(route, review=replace(route.review, **changes))
+            with self.subTest(**changes), self.app(route) as app:
+                pid = app.plan("demo", [], policy="zero-cost", privacy="open")
+                app.run(pid)
+                self.assertEqual(self.tasks(app, pid)[0]["state"], "COMMITTED")
 
     def test_one_account_and_distinct_models_per_provider(self):
         one = self.route("provider", ScriptedAdapter())

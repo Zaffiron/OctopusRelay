@@ -294,6 +294,13 @@ class VaayaAdapter(ChatAdapter):
             raise RouteSafetyError()
 
 
+class ZaiAdapter(ChatAdapter):
+    url = "https://api.z.ai/api/paas/v4/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 60  # Its documentation names no time for a refusal, and no number for the limit of its free models.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 900)  # Its models think before each answer.
+
+
 class LocalAdapter(ChatAdapter):
     """A model server on this computer that speaks the same protocol, such as PolyStrata, llama.cpp or Ollama."""
 
