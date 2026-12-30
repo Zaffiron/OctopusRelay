@@ -627,6 +627,7 @@ class ProviderTests(DashboardCase):
             self.route("expired", ScriptedAdapter(), free_until=now - 1),
             self.route("keyless", ScriptedAdapter(), enabled=False),
             self.route("public", ScriptedAdapter(), review=terms),
+            self.route("judge", ScriptedAdapter(), only_reviews=True),
         ]
         self.plan("first")
         with controller(self.repo, routes=self.routes) as app:
@@ -644,6 +645,7 @@ class ProviderTests(DashboardCase):
         self.assertEqual((found["expired"]["refusal"], found["expired"]["accepts"]), ("free_route_unverified", []))
         self.assertEqual(found["keyless"]["refusal"], "disabled")
         self.assertEqual(found["public"]["accepts"], ["public"])
+        self.assertEqual((found["judge"]["only_reviews"], found["judge"]["refusal"]), (True, None))
         self.assertEqual(found["public"]["quotas"]["tokens"], {"limit": 50, "window_seconds": 60, "used": 0, "frees_at": None})
 
     def test_reads_the_configuration_again_and_reports_mistakes(self):

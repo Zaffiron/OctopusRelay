@@ -58,6 +58,9 @@ def _config_route(entry, key):
     switched_on = entry.get("enabled", True)
     if type(switched_on) is not bool:
         raise ValueError("enabled must be true or false")
+    only_reviews = entry.get("only_reviews", False)
+    if type(only_reviews) is not bool:
+        raise ValueError("only_reviews must be true or false")
     if type(priority) is not int:
         raise ValueError("Invalid route priority")
     quotas = {}
@@ -108,7 +111,7 @@ def _config_route(entry, key):
         provider=provider, account=account, model=model, adapter=adapter, quotas=quotas,
         review=privacy, free_models=frozenset({model}), pricing_reference=pricing["reference"],
         free_until=pricing["valid_until"], paid_fallback=False, enabled=switched_on and bool(credential()),
-        priority=priority, context_bytes=context,
+        priority=priority, context_bytes=context, only_reviews=only_reviews,
     )
 
 

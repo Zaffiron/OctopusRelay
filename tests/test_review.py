@@ -130,6 +130,22 @@ class ReviewTests(CodingCase):
             self.assertEqual(self.rows(app, "SELECT count(*) FROM checkpoints"), [(0,)])
         self.assertEqual((len(writer.requests), len(reviewer.requests)), (1, 3))
 
+    def test_a_route_that_only_reviews_never_writes_not_even_as_the_preferred_one(self):
+        writer, reviewer = CodeWorker(FIX), CodeWorker(APPROVE)
+        with self.app(*self.pair(writer, reviewer, only_reviews=True, priority=20)) as app:
+            app.run(self.start(app))
+            self.assertEqual(self.statuses(app), [("one/local/echo", "COMMITTED"), ("one/local/judge", "REVIEWED")])
+        self.assertEqual([request.kind for request in reviewer.requests], ["review"])
+
+    def test_after_an_unreadable_review_another_model_reviews(self):
+        first, second = CodeWorker(b'{"verdict": "app'), CodeWorker(APPROVE)
+        judge, spare = (self.route("one", worker, model=name, free_models=frozenset({name}), priority=priority, only_reviews=True)
+                        for worker, name, priority in ((first, "judge", 5), (second, "spare", 1)))
+        with self.app(self.route("one", CodeWorker(FIX), priority=10), judge, spare) as app:
+            app.run(self.start(app))
+            self.assertEqual(self.statuses(app), [("one/local/echo", "COMMITTED"), ("one/local/judge", "INVALID_REVIEW"),
+                                                  ("one/local/spare", "REVIEWED")])
+
     def test_checked_change_waits_for_its_reviewer_across_restarts(self):
         writer = CodeWorker(FIX)
         with self.app(*self.pair(writer, CodeWorker(ProviderError(429, retry_after=30)))) as app:

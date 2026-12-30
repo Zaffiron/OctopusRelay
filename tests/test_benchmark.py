@@ -214,6 +214,14 @@ class ComparisonTests(CodingCase):
             self.assertEqual(project_list(app), [])
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"), self.git("for-each-ref")), before)
 
+    def test_a_route_that_only_reviews_gets_only_those_exercises(self):
+        judge = Solver()
+        with self.app(self.route("judge", judge, only_reviews=True)) as app:
+            _, rows = self.compare(app)
+        self.assertEqual([rows["judge/local/echo"][kind] for kind in ("code", "review")],
+                         [{"solved": 0, "done": 0, "all": 0}, {"solved": 6, "done": 6, "all": 6}])
+        self.assertEqual({request.kind for request in judge.requests}, {"review"})
+
     def test_waits_for_quota_and_never_asks_another_route_instead(self):
         failures = [ProviderError(429, retry_after=30), ProviderError(503)]
         slow, other = Solver(lambda exercise: failures.pop(0) if failures else True), Solver()

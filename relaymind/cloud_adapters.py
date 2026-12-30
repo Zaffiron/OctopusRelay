@@ -208,6 +208,11 @@ class GroqAdapter(ChatAdapter):
     url = "https://api.groq.com/openai/v1/chat/completions"
     invalid_answer = (400, "json_validate_failed")
 
+    def _options(self):
+        # Without being told to think, Qwen approved every planted fault. More than a little does not fit
+        # into the 1,000 tokens a minute that it may answer on the free plan. The GPT models think by themselves.
+        return {"reasoning_effort": "low", "reasoning_format": "hidden"} if self._model.startswith("qwen/") else {}
+
 
 def require_zero_cost(payload):
     """Quarantine unexpected, unparseable or missing cost evidence."""
