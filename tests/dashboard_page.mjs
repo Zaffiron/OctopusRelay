@@ -9,6 +9,9 @@ export default async ({ page }) => {
   if (await page.getByRole("button", { name: /^(Run|Pause|Resume)$/ }).count()) throw new Error("Nothing is left to run");
   await page.getByRole("button", { name: "AI services" }).click();
   await page.getByRole("heading", { name: "echo" }).first().waitFor();
+  // Simulated services may see everything, so all of them belong to the first group, and the others stay away.
+  await page.getByRole("heading", { name: "For private and public projects" }).waitFor();
+  if (await page.getByRole("heading", { name: /^For public projects/ }).count()) throw new Error("An empty group is shown");
   const text = await page.locator("#providers").innerText();
   for (const part of [" of 100 per minute", "public, private and confidential data", "Priority"])
     if (!text.includes(part)) throw new Error(`Missing "${part}" in: ${text}`);

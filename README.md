@@ -175,7 +175,7 @@ routes with a matching review accept. Use `public` only for code that may be pub
 There are two public levels:
 
 - `public` uses only services that promise not to sell data. They may train on it.
-- `open` also uses services that make no such promise, such as Z.ai. Use it for code that anyone may have, sell or train on.
+- `open` also uses services that make no such promise, such as Z.ai, Kilo and Zro. Use it for code that anyone may have, sell or train on.
 
 A service without the promise gets `open` projects and nothing else. Its review says `"no_sale": false` and `"approved_classification": "open"`.
 
@@ -399,7 +399,7 @@ The model server runs in Windows, and Octopus Relay in WSL, which by default has
 listens on the port in WSL, requests go through `curl.exe`, a part of Windows. The server stays closed to
 the network. This also works for any other local model server in Windows.
 
-## Groq, OpenRouter, Requesty, Vaaya and local models
+## Free AI services and local models
 
 Live routes require a trusted local JSON file passed to `run` or `resume` with
 `--provider-config /path/to/routes.json`. The controller ships with an empty
@@ -408,8 +408,8 @@ downstream provider or endpoint slug. The operator verifies availability,
 provider-enforced free-only billing, quotas, allowed automation and applicable
 privacy terms, and records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
-bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY`, `GEMINI_API_KEY` and `ZAI_API_KEY`, scoped to
-`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `generativelanguage.googleapis.com` and `api.z.ai` respectively.
+bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY`, `MUNITO_API_KEY`, `GEMINI_API_KEY`, `ZAI_API_KEY`, `KILO_API_KEY` and `ZRO_API_KEY`, scoped to
+`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `api.eu.munito.ai`, `generativelanguage.googleapis.com`, `api.z.ai`, `ai-gateway.kilo.ai` and `zro.moonmath.ai` respectively.
 
 The following example deliberately uses placeholders and expired reviews.
 Replace them only after verifying the actual route. To configure Groq, use
@@ -445,6 +445,18 @@ Replace them only after verifying the actual route. To configure Groq, use
 ]
 ```
 
+### Services by tier
+
+A service can always be used for the levels below its own too. You decide at each service what it may see. Allow no more than its terms do.
+
+| Tier | What their terms say | Services |
+| --- | --- | --- |
+| For private and public projects (`private`) | no sale, no training | Groq, OpenRouter, Requesty, Vaaya, Munito, models on your computer |
+| For public projects, never sold (`public`) | no sale, but may train | Google Gemini |
+| For public projects that may be sold (`open`) | no promise about sale | Z.ai, Kilo, Zro |
+
+#### For private and public projects
+
 - Groq has no request-level zero-price setting. The API key must belong to the
   reviewed organization with provider-enforced free-only access. Remove the
   route if that organization's billing changes. Compound models are excluded.
@@ -454,8 +466,6 @@ Replace them only after verifying the actual route. To configure Groq, use
   Relay tells it to think a little. Tried live with the 6 review exercises: 5 right, and 1 answer contradicted itself, which counts as
   unreadable and is asked again. With `json_object` it was 4, and 2 answers were not valid JSON. Without thinking it approved all 3 planted faults.
   As a writer, without thinking, it solved 3 of 6. It manages about one review a minute and 100 requests a day. Groq calls it a preview, so it can disappear.
-- `"only_reviews": true` keeps any route for reviews: it never plans or writes. On the page this is "What may it do?" under
-  More settings. A project then still needs another model that writes. A model whose review was unreadable gets the next try only if no other can take it.
 - OpenRouter requires an exact `:free` model, one reviewed downstream slug,
   zero price caps, collection denied and zero data retention. Verify that the
   reviewed account has paid add-ons disabled. An unexpected model or cost
@@ -465,11 +475,38 @@ Replace them only after verifying the actual route. To configure Groq, use
   2026-12-30: 200 free requests a day and 20 a minute, no sale of data, no training for this model, and Google keeps
   requests for 30 days. Requesty keeps them for up to 30 days too, unless you switch off logging for the key. An answer
   without a cost of zero parks the route. Check at every review that the model is still free and not labelled "Training Permitted".
+- Requesty was tried live on 2026-12-30: answers take about half a minute, long ones several, and report a cost of 0. A free account
+  gets one answer at a time, also from two projects together, and a request goes on after the caller has hung up. Relay therefore
+  waits up to 15 minutes for an answer, and 30 seconds when the account is busy. Vaaya accepted a key, but opens its free models
+  only after you connect GitHub there once, so no answer was tried yet. After any other 429 that names no time, Requesty
+  is asked again after 2 minutes, and Vaaya after 10.
+- The model on Requesty is good for short answers, such as plans and reviews, and weak at writing whole programs. Its entry in Requesty's
+  list of models (read on 2026-12-30) names a compressed version (fp4), answers of at most 8,192 tokens, and no enforced form of
+  answers. Its thinking counts as part of the answer and took 6,400 tokens in one test, so long code is cut off. With the
+  enforced form it repeated one letter until the end in 2 of 3 tries. So give it a lower priority than a model that writes code, choose
+  "Only asked for" as the form of its answers, and use `completion` 8192 with `prompt` 14000 and `context_bytes` 40000, because it can
+  read a lot. The page uses these numbers if you leave them empty.
 - [Vaaya](https://vaaya.ai/free-llm-api) needs a GitHub account that is at least 90 days old, and no card. Use an exact
   `:free` model, such as `deepseek/deepseek-v4.1-flash:free`. Terms read on 2026-12-30: 200,000 free tokens a day and 30
   requests a minute for all models together, no sale of data and no training. DeepInfra runs the models and does not keep
   requests. Vaaya keeps the first 200 characters of your text without contact details and keys. It promises no uptime.
   Buy no credit there and leave "Keep going on credit" off. An answer that does not say how many free tokens are left parks the route.
+- [Munito](https://munito.ai) needs an account with a phone number, and no card. Only `deepseek-ai/deepseek-v4.1-flash-1214` is accepted: from
+  2027-01-05 its older version is another name for this one. Terms read on 2026-12-30: no sale of data, no training, and requests are not
+  kept by default. It is a French company, and Relay uses its address for requests that stay in Europe. Its other companies are listed at
+  `trust.munito.ai/subprocessors`. Free are 1,000,000 tokens a day, until 00:00 UTC, and 2.5 requests a minute. It promises only 2,000 tokens of answers a minute.
+  More than that works while it has spare capacity, and otherwise Relay waits for the time that Munito names. Relay tells the model to think little. Buy no credit there: that ends the free use.
+- A model on your own computer needs no account or key. Start any server that speaks the
+  OpenAI chat protocol, such as llama.cpp's `llama-server` or Ollama, and add a route with
+  `"provider": "local"`, its `port`, and the model name that the server reports. Requests go only to
+  `127.0.0.1` and never through a proxy. A server could still pass them on, so check that yours
+  does not. Ollama does that for models with `cloud` in their name, which are refused. Requests may
+  take up to 30 minutes, because a computer without a graphics card is slow.
+- The model of the coder in [AI-Companion-Z](https://github.com/Zaffiron/ai-companion-z) can be added on the page.
+  See [below](#use-the-ai-of-your-coder).
+
+#### For public projects, never sold
+
 - [Google Gemini](https://aistudio.google.com/docs/pricing) needs a Google account and no billing. Accepted are only the text models that its price list
   calls free of charge, such as `gemini-helium`, `gemini-4-hydrogen` and `gemini-3.5-flash-lite`. Terms read on 2026-12-30:
   [Google does not sell personal information](https://policies.google.com/privacy). It [uses free requests to improve its products, and people may read
@@ -483,29 +520,27 @@ Replace them only after verifying the actual route. To configure Groq, use
   `gemini-4-hydrogen` solved every exercise of the [comparison](#compare-the-ai-models), so one can write and the other review. An answer took from a few
   seconds to almost three minutes. `gemini-3.5-flash-lite` usually needs about 3 seconds, and suits as a third model.
   A project with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` alone went from the plan to an accepted change. The daily limit was not reached.
+
+#### For public projects that may be sold
+
 - [Z.ai](https://docs.z.ai/guides/overview/pricing) is for `open` projects only. Accepted are `glm-4.7-flash` and `glm-4.5-flash`, the text models that
   its price list calls free. Terms read on 2026-12-30: it does not train on API requests, except to prevent abuse, keep the service safe or handle
   feedback. It does not promise not to sell data. It publishes no limits for the free models and reports no cost, so put no credit
   on the account. Relay asks again after a minute when it refuses without a time. It was not tried live, because no key exists.
-- Requesty was tried live on 2026-12-30: answers take about half a minute, long ones several, and report a cost of 0. A free account
-  gets one answer at a time, also from two projects together, and a request goes on after the caller has hung up. Relay therefore
-  waits up to 15 minutes for an answer, and 30 seconds when the account is busy. Vaaya accepted a key, but opens its free models
-  only after you connect GitHub there once, so no answer was tried yet. After any other 429 that names no time, Requesty
-  is asked again after 2 minutes, and Vaaya after 10.
-- The model on Requesty is good for short answers, such as plans and reviews, and weak at writing whole programs. Its entry in Requesty's
-  list of models (read on 2026-12-30) names a compressed version (fp4), answers of at most 8,192 tokens, and no enforced form of
-  answers. Its thinking counts as part of the answer and took 6,400 tokens in one test, so long code is cut off. With the
-  enforced form it repeated one letter until the end in 2 of 3 tries. So give it a lower priority than a model that writes code, choose
-  "Only asked for" as the form of its answers, and use `completion` 8192 with `prompt` 14000 and `context_bytes` 40000, because it can
-  read a lot. The page uses these numbers if you leave them empty.
-- A model on your own computer needs no account or key. Start any server that speaks the
-  OpenAI chat protocol, such as llama.cpp's `llama-server` or Ollama, and add a route with
-  `"provider": "local"`, its `port`, and the model name that the server reports. Requests go only to
-  `127.0.0.1` and never through a proxy. A server could still pass them on, so check that yours
-  does not. Ollama does that for models with `cloud` in their name, which are refused. Requests may
-  take up to 30 minutes, because a computer without a graphics card is slow.
-- The model of the coder in [AI-Companion-Z](https://github.com/Zaffiron/ai-companion-z) can be added on the page.
-  See [below](#use-the-ai-of-your-coder).
+- [Kilo](https://kilo.ai/docs/gateway/models-and-providers) needs an account. Use an exact `:free` model, such as `prime-intellect/intellect-4:free`,
+  `particle-ai/particle-1:free` or `recursive/flint-v1.1:free`. The [list](https://kilo.ai/api/gateway/models) changes often. Nvidia's are refused, because Nvidia allows them for trials only.
+  Terms read on 2026-12-30: you have to be 18, all its free models may train on requests, and it shares data in a way that it says "might be deemed a sale".
+  It bills nothing for `:free` models, and publishes no number for the limit that they share. Buy no credit there. If it answers that a model
+  needs consent, give it in your account there.
+- [Zro](https://zro.moonmath.ai/docs) lets you use `deepseek-v4.1-flash` for free every day, and does not say how much. Terms read on 2026-12-30: free requests may be
+  kept, and its promise not to train covers only paid ones. It says nothing about selling data. Nothing is charged without a plan or a usage pack. Error 402
+  means that the budget is used up, so Relay asks again after an hour. With a plan or a pack, requests would cost money unnoticed, so buy none.
+- Munito, Kilo and Zro were not tried live, because no keys exist.
+
+### Settings of a route
+
+- `"only_reviews": true` keeps any route for reviews: it never plans or writes. On the page this is "What may it do?" under
+  More settings. A project then still needs another model that writes. A model whose review was unreadable gets the next try only if no other can take it.
 - `"plan_format": "json_schema"` makes the provider enforce the shape of a
   plan. The default, `json_object`, works with more models. An OpenRouter endpoint
   must list `response_format`, or `structured_outputs` for `json_schema`, among

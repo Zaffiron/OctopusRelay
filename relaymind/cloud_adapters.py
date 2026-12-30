@@ -334,6 +334,44 @@ class ZaiAdapter(ChatAdapter):
     timeouts = dict.fromkeys(ChatAdapter.timeouts, 900)  # Its models think before each answer.
 
 
+class MunitoAdapter(ChatAdapter):
+    url = "https://api.eu.munito.ai/inference/v1/chat/completions"  # Its address for requests that stay in Europe.
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 60
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 900)  # Free requests come after those of paying customers.
+
+    def _options(self):
+        # It promises free accounts only 2,000 tokens of answers a minute, and thinking counts as part of the answer.
+        return {"reasoning_effort": "low"}
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+
+
+class KiloAdapter(ChatAdapter):
+    url = "https://ai-gateway.kilo.ai/api/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 600  # It publishes neither the number of free requests nor when there are more.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 600)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+
+
+class ZroAdapter(ChatAdapter):
+    url = "https://zro.moonmath.ai/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 60
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 600)
+
+    def _refusal(self, error):
+        # "Payment required" is how it says that the budget is used up. The free one comes back every day.
+        return ProviderError(429, retry_after=3600) if error.code == 402 else super()._refusal(error)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+
+
 class LocalAdapter(ChatAdapter):
     """A model server on this computer that speaks the same protocol, such as PolyStrata, llama.cpp or Ollama."""
 

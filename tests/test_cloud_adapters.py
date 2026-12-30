@@ -26,7 +26,8 @@ from relaymind.supervisor import PLAN_SCHEMA
 def route_review(provider):
     entry = {
         "provider": provider, "account": "reviewed-test-account",
-        "model": {"groq": "example-groq", "requesty": "google/gemma-4-31b-it", "zai": "glm-4.7-flash", "gemini": "gemini-helium"}.get(provider, "example/text:free"),
+        "model": {"groq": "example-groq", "requesty": "google/gemma-4-31b-it", "zai": "glm-4.7-flash", "gemini": "gemini-helium",
+                  "munito": "deepseek-ai/deepseek-v4.1-flash-1214", "zro": "deepseek-v4.1-flash"}.get(provider, "example/text:free"),
         "pricing": {"reference": "test pricing evidence", "valid_until": 4_000_000_000,
                     "provider_enforced_free_only": True},
         "privacy": {"reference": "test privacy review", "valid_until": 4_000_000_000,
@@ -57,7 +58,8 @@ class CloudAdapterTests(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
                         "commit", "--allow-empty", "-qm", "base"], cwd=self.repo, check=True)
         credentials = patch.dict(os.environ, {"GROQ_API_KEY": "test-groq", "OPENROUTER_API_KEY": "test-or",
-                                              "REQUESTY_API_KEY": "test-rq", "VAAYA_API_KEY": "test-va", "ZAI_API_KEY": "test-zai", "GEMINI_API_KEY": "test-gem"})
+                                              "REQUESTY_API_KEY": "test-rq", "VAAYA_API_KEY": "test-va", "ZAI_API_KEY": "test-zai", "GEMINI_API_KEY": "test-gem",
+                                              "MUNITO_API_KEY": "test-mu", "KILO_API_KEY": "test-ki", "ZRO_API_KEY": "test-zro"})
         credentials.start()
         self.addCleanup(credentials.stop)
         self.groq = route_review("groq")
@@ -384,6 +386,43 @@ class CloudAdapterTests(unittest.TestCase):
                 self.routes({**entry, "model": model})
         with self.assertRaisesRegex(ValueError, "one Z.ai route"):
             self.routes(entry, {**entry, "model": "glm-4.5-flash"})
+
+    def test_munito_kilo_and_zro(self):
+        for provider, url, key, wait, wrong in (
+                ("munito", "https://api.eu.munito.ai/inference/v1/chat/completions", "test-mu", 60,
+                 ("deepseek-ai/deepseek-v4.1-flash-1017", "munito/deepseek-v4.1-flash-1017-abliterated")),
+                ("kilo", "https://ai-gateway.kilo.ai/api/v1/chat/completions", "test-ki", 600,
+                 ("kilo-auto/free", "openrouter/free", "nvidia/nemotron-3.5-super-vl:free", "~recursive/flint-latest:free", "openai/gpt-5.4")),
+                ("zro", "https://zro.moonmath.ai/v1/chat/completions", "test-zro", 60, ("glm-5.3", "deepseek-v4.1-flash-1214"))):
+            entry = route_review(provider)
+            route, = self.routes(entry)
+
+            def ask(**answer):
+                with patch("urllib.request.OpenerDirector.open", **answer) as send:
+                    return route.adapter.invoke(route.model, Request("task", "public", "code")), send.call_args.args[0]
+
+            with self.subTest(provider):
+                result, sent = ask(return_value=self.complete(route.model, content="{}"))
+                payload = json.loads(sent.data)
+                self.assertEqual((result.output, sent.full_url, sent.get_header("Authorization")), (b"{}", url, f"Bearer {key}"))
+                self.assertEqual((payload["model"], payload["max_tokens"]), (route.model, 128))
+                self.assertEqual(payload.get("reasoning_effort"), "low" if provider == "munito" else None)
+                with self.assertRaises(RouteSafetyError):
+                    ask(return_value=self.complete("maker/other", content="{}"))
+                named = Message()
+                named["Retry-After"] = "7"
+                # Zro says 402 when the free use of the day is over. Elsewhere it means that something costs money.
+                for code, headers, expected in ((429, Message(), (429, wait)), (429, named, (429, 7)),
+                                                (402, Message(), (429, 3600) if provider == "zro" else (402, wait))):
+                    with self.assertRaises(ProviderError) as caught:
+                        ask(side_effect=HTTPError(url, code, "", headers, io.BytesIO(b"")))
+                    self.assertEqual((caught.exception.status, caught.exception.retry_after), expected)
+                for model in wrong:
+                    with self.assertRaisesRegex(ValueError, "Unsupported"):
+                        self.routes({**entry, "model": model})
+        kilo = route_review("kilo")
+        with self.assertRaisesRegex(ValueError, "one Kilo route"):
+            self.routes(kilo, {**kilo, "model": "example/other:free"})
 
     def test_two_groq_models_but_one_openrouter_model(self):
         self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)
