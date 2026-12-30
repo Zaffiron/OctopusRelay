@@ -755,7 +755,7 @@ class Controller:
             diff += f"\n[{len(secret)} changed files are not shown, because they look like they hold secrets]"
         _, context = self._coding_context(
             task, candidate["revision"], project, coding, hint="\n" + "\n".join(changed),
-            rules=review_rules(coding.rules(), candidate["output"], diff))
+            rules=review_rules([*coding.rules(), *goal.recipe(self.db, task["project"])], candidate["output"], diff))
         # A model tends to miss its own mistakes, also when another provider runs it.
         author = model_name(candidate["provider"].split("/", 2)[2])
         barred = {route.key for route in self.router.routes if model_name(route.model) == author}

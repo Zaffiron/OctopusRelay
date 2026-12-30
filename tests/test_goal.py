@@ -193,6 +193,13 @@ class GoalTests(CodingCase):
                 for kind in ("plan", "code"):
                     context = self.writer.asked(kind)[0].context
                     self.assertEqual((goal.FIGHT_RECIPE in context, goal.CONTEST_RULE in context), (recipe, bool(recipe or listed)))
+                review = self.judge.asked("review")[0].context
+                self.assertEqual((goal.FIGHT_RECIPE in review, goal.COPIED_WRONG in review), (recipe, recipe))
+                # What the person changed counts more than the recipe.
+                app.db.execute("UPDATE tasks SET state='BLOCKED' WHERE kind='work'")
+                tid = app.db.execute("SELECT id FROM tasks WHERE kind='work'").fetchone()[0]
+                revision.change_task(app, tid, "a boss with 50 life")
+                self.assertEqual(goal.recipe(app.db, pid), [goal.FIGHT_RECIPE, goal.CHANGED] if recipe else [])
 
     def test_a_result_that_does_everything_is_finished(self):
         for single_step in (False, True):

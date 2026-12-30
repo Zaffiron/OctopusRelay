@@ -726,10 +726,10 @@ const LOOSE_SERVICES = ["requesty", "vaaya", "zai", "kilo", "zro"];
 // These do not promise that they never sell data, so they get only projects that the person opened to such services.
 const MAY_SELL = TIERS.find(tier => tier.level === "open").services.map(([id]) => id);
 /** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
-const ROOM = { requests: 20, tokens: 150000, context: 12000, prompt: 3500, completion: 10000 };
+const ROOM = { requests: 20, tokens: 150000, context: 20000, prompt: 6000, completion: 10000 };
 const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 },
   // Thinking counts as part of the answer here too. Reports name 5 free requests a minute.
-  gemini: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },
+  gemini: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 60000 },
   // Here as well. It may be 128,000 tokens long.
   zai: { tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },
   // It promises free accounts 2.5 requests a minute and a million tokens a day.
