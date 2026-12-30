@@ -373,7 +373,7 @@ The model server runs in Windows, and Octopus Relay in WSL, which by default has
 listens on the port in WSL, requests go through `curl.exe`, a part of Windows. The server stays closed to
 the network. This also works for any other local model server in Windows.
 
-## Groq, OpenRouter and local models
+## Groq, OpenRouter, Requesty, Vaaya and local models
 
 Live routes require a trusted local JSON file passed to `run` or `resume` with
 `--provider-config /path/to/routes.json`. The controller ships with an empty
@@ -382,8 +382,8 @@ downstream provider or endpoint slug. The operator verifies availability,
 provider-enforced free-only billing, quotas, allowed automation and applicable
 privacy terms, and records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
-bindings as `GROQ_API_KEY` and `OPENROUTER_API_KEY`, scoped to
-`api.groq.com` and `openrouter.ai` respectively.
+bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY` and `VAAYA_API_KEY`, scoped to
+`api.groq.com`, `openrouter.ai`, `router.requesty.ai` and `vaaya.ai` respectively.
 
 The following example deliberately uses placeholders and expired reviews.
 Replace them only after verifying the actual route. To configure Groq, use
@@ -426,6 +426,17 @@ Replace them only after verifying the actual route. To configure Groq, use
   zero price caps, collection denied and zero data retention. Verify that the
   reviewed account has paid add-ons disabled. An unexpected model or cost
   response parks the route and discards the output.
+- [Requesty](https://docs.requesty.ai/features/free-models.md) needs an account, and no card. Only `google/gemma-4-31b-it`
+  is accepted. Its other free models let their provider train on requests, and all others cost money. Terms read on
+  2026-12-30: 200 free requests a day and 20 a minute, no sale of data, no training for this model, and Google keeps
+  requests for 30 days. Requesty keeps them for up to 30 days too, unless you switch off logging for the key. An answer
+  without a cost of zero parks the route. Check at every review that the model is still free and not labelled "Training Permitted".
+- [Vaaya](https://vaaya.ai/free-llm-api) needs a GitHub account that is at least 90 days old, and no card. Use an exact
+  `:free` model, such as `deepseek/deepseek-v4.1-flash:free`. Terms read on 2026-12-30: 200,000 free tokens a day and 30
+  requests a minute for all models together, no sale of data and no training. DeepInfra runs the models and does not keep
+  requests. Vaaya keeps the first 200 characters of your text without contact details and keys. It promises no uptime.
+  Buy no credit there and leave "Keep going on credit" off. An answer that does not say how many free tokens are left parks the route.
+- Neither was tried live yet. After a 429 that names no time, both are asked again after 10 minutes.
 - A model on your own computer needs no account or key. Start any server that speaks the
   OpenAI chat protocol, such as llama.cpp's `llama-server` or Ollama, and add a route with
   `"provider": "local"`, its `port`, and the model name that the server reports. Requests go only to
@@ -450,8 +461,8 @@ Replace them only after verifying the actual route. To configure Groq, use
   about 1,500 tokens more for its instructions. If that exceeds a per-minute token
   quota, set the daily quota instead and let the provider's 429 pace the requests.
 - Groq may have several entries, one per model, because it counts each model's limits
-  separately (seen in its response headers on 2026-12-29). OpenRouter may have one, because
-  its free models share a limit. Use one account per provider. Larger priority values are preferred. Set quotas
+  separately (seen in its response headers on 2026-12-29). OpenRouter, Requesty and Vaaya may have one each, because
+  their free models share a limit. Use one account per provider. Larger priority values are preferred. Set quotas
   conservatively for the account's other usage. Set the prompt token limit to
   a verified upper bound for the allowed input bytes, including the system
   message and chat framing. The adapter reserves that bound plus the configured
