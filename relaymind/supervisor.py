@@ -7,6 +7,8 @@ from .providers import CREDENTIAL_MARKER
 
 MAX_TASKS = 20
 MAX_OBJECTIVE_BYTES = 1024
+# Models are told the limit above and often miss it. A plan is not refused for that alone.
+ACCEPTED_OBJECTIVE_BYTES = 4096
 MAX_PROPOSAL_BYTES = 65536
 MAX_NOTE_CHARACTERS = 4000
 SMALL = re.compile(r"\b(?:tiny|small|little|mini|minimal)\b", re.IGNORECASE)
@@ -104,9 +106,9 @@ def parse_proposal(output, version):
     for number, task in enumerate(tasks, 1):
         _require(isinstance(task, dict) and set(task) == fields and _note(task["acceptance"]),
                  "proposal_wrong_fields")
-        objective = task["objective"]
-        _require(isinstance(objective, str) and objective and objective == objective.strip()
-                 and objective.isprintable() and len(objective.encode()) <= MAX_OBJECTIVE_BYTES,
+        _require(isinstance(task["objective"], str), "proposal_invalid_objective")
+        objective = task["objective"] = " ".join(task["objective"].split())  # Models write lists with line breaks.
+        _require(objective and objective.isprintable() and len(objective.encode()) <= ACCEPTED_OBJECTIVE_BYTES,
                  "proposal_invalid_objective")
         _require(not CREDENTIAL_MARKER.search(objective), "proposal_contains_secret")
         for others in (task["depends_on"], task["independent_of"]):
