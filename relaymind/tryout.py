@@ -31,6 +31,46 @@ GAME_SECONDS = 5
 GAME_ENTRIES = 3000
 ALL_GAMES_SECONDS = 60
 THOUGHTLESS_GAMES = 5
+CAREFUL_GAMES = 10
+CAREFUL_SECONDS = 40
+MAX_REACTIONS = 20
+
+# Runs inside the sandbox. It reads what the game shows and answers, as soon as the game has been silent for a moment.
+# Only games in which it could react at least once count, so a game that it cannot follow is not called impossible.
+CAREFUL_PLAYER = """
+import json, os, select, subprocess, sys, time
+ask = json.loads(sys.argv[1])
+count, end = {"careful": 0, "careful_won": 0}, time.monotonic() + ask["seconds"]
+for number in range(ask["games"]):
+    if time.monotonic() > end:
+        break
+    game = subprocess.Popen(ask["command"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+    shown, new, silent, other, reacted, stop = "", "", 0, 0, False, min(end, time.monotonic() + ask["seconds"] / 4)
+    while time.monotonic() < stop:
+        if select.select([game.stdout], [], [], 0.03)[0]:
+            data = os.read(game.stdout.fileno(), 65536)
+            if not data:
+                break
+            new, silent = new + data.decode(errors="replace"), 0
+            continue
+        silent += 1
+        if not new and silent < 10:
+            continue
+        place, entry = max(((new.lower().rfind(text.lower()), entry) for text, entry in ask["reactions"]), default=(-1, ""))
+        if place < 0:
+            entry, other = ask["words"][other % len(ask["words"])], other + 1
+        else:
+            reacted = True
+        shown, new, silent = shown + new, "", 0
+        try:
+            game.stdin.write((entry + "\\n").encode())
+        except OSError:
+            break
+    game.kill()
+    count["careful"] += reacted
+    count["careful_won"] += reacted and ask["won"] in shown + new
+print(json.dumps(count))
+"""
 
 LEAVE = frozenset({"q", "quit", "exit"})  # Who leaves has not lost.
 WON = re.compile(r"""["']([^"'\n{}]*\b(?:you win|you won|you have won|victory|victorious|congratulations)\b[^"'\n{}]*)""", re.IGNORECASE)
@@ -54,7 +94,11 @@ Reply with one JSON object only, with exactly these keys:
   leave it early. An entry that is needed often can be there several times. Else []
 "won": for a game or a quiz: a short piece of the text that it shows only when the player has won, copied exactly from the
   code, without values that change. Else ""
-Read in the code which entries it understands. You cannot react to what it shows. Make one run for each kind of user:
+"reactions": for a game: how a careful player reacts to what it shows. A list of objects with exactly these keys, or []:
+  "shown": a short piece of the text, copied exactly from the code, that tells the player what is going on or comes next
+  "enter": the best entry for the next turn when that was shown last
+  Cover each different hint, and each other place where it asks for something, such as going on to the next room.
+Read in the code which entries it understands. In "runs" you cannot react to what it shows. Make one run for each kind of user:
 1. "good" does what leads to a good end, step by step, with all that the program offers.
 2. "thoughtless" enters the same one or two things over and over, or takes the shortest way, and uses nothing else.
 3. "mistaken" makes mistakes: an empty line, a command without its second half, nonsense, and then goes on.
@@ -64,7 +108,8 @@ TRY_SCHEMA = object_schema(
     runs={"type": "array", "items": object_schema(
         user={"type": "string", "enum": list(USERS)}, command={"type": "string"}, input={"type": "string"},
         repeat={"type": "boolean"})},
-    words={"type": "array", "items": {"type": "string"}}, won={"type": "string"})
+    words={"type": "array", "items": {"type": "string"}}, won={"type": "string"},
+    reactions={"type": "array", "items": object_schema(shown={"type": "string"}, enter={"type": "string"})})
 
 RULE = """\
 What happened when the result was started. This outweighs what the code seems to do:
@@ -72,7 +117,7 @@ What happened when the result was started. This outweighs what the code seems to
   place are not a different place.
 - An EOFError at the very end only means that the entries ran out. That is no error of the program."""
 
-NOTHING = {"runs": [], "words": [], "won": ""}
+NOTHING = {"runs": [], "words": [], "won": "", "reactions": []}
 
 
 def parse_plan(output):
@@ -93,6 +138,9 @@ def parse_plan(output):
             plan["words"] = answer["words"][:MAX_WORDS]
         if isinstance(answer["won"], str) and 3 <= len(answer["won"].strip()) <= 200:
             plan["won"] = answer["won"].strip()
+        plan["reactions"] = [
+            [item["shown"].strip(), item["enter"]] for item in answer["reactions"][:MAX_REACTIONS]
+            if 2 <= len(item["shown"].strip()) <= 200 and len(item["enter"]) <= 100 and (item["shown"] + item["enter"]).isprintable()]
     except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
         pass
     return plan
@@ -123,6 +171,8 @@ def carry_out(repo, revision, plan, read_only=()):
         found.append({**run, "status": outcome.status, "exit_code": outcome.exit_code,
                       "output": _shorten(outcome.output.decode(errors="replace"), KEPT_CHARACTERS)})
     games = _play(plan, start)
+    if games and plan["reactions"]:
+        games.update(_play_carefully(plan, start))
     for run in found if games else ():
         if run["user"] == "mistaken" and _broke(run["status"], run["output"]):
             games.update(broke=games["broke"] + 1, error=run["output"].strip()[-500:])
@@ -158,12 +208,25 @@ def _countable(plan, source, start):
     return {**plan, "words": words, "won": won}
 
 
+def _play_carefully(plan, start):
+    """Play like somebody who reads what is shown. Return how many of these games were won."""
+    ask = {"command": shlex.split(plan["runs"][0]["command"]), "seconds": CAREFUL_SECONDS, "games": CAREFUL_GAMES,
+           **{name: plan[name] for name in ("reactions", "words", "won")}}
+    outcome = start(shlex.join(["python3", "-c", CAREFUL_PLAYER, json.dumps(ask)]), "", CAREFUL_SECONDS + 5)
+    try:
+        found = json.loads(outcome.output)
+        return {name: int(found[name]) for name in ("careful", "careful_won")}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
 def _play(plan, start):
     """Play with random entries, and like a user who does not think. Return how the games ended, or None if nobody can tell."""
     if not plan["runs"] or not plan["words"] or not plan["won"]:
         return None
     thoughtless = next((run for run in plan["runs"] if run["user"] == "thoughtless"), None)
-    count = {"played": 0, "won": 0, "lost": 0, "broke": 0, "thoughtless": 0, "thoughtless_won": 0, "error": ""}
+    count = {"played": 0, "won": 0, "lost": 0, "broke": 0, "thoughtless": 0, "thoughtless_won": 0, "careful": 0, "careful_won": 0,
+             "error": ""}
     deadline = time.monotonic() + ALL_GAMES_SECONDS
 
     def end(command, entered):
@@ -195,7 +258,16 @@ def too_easy(games):
 
 
 def too_hard(games):
-    return bool(games) and games["lost"] >= 10 and not games["won"] and not games["thoughtless_won"]
+    """Whether nobody can win. If only the careless ones lost, that is as it should be."""
+    return bool(games) and games["lost"] >= 10 and not games["won"] and not games["thoughtless_won"] \
+        and games.get("careful", 0) >= 3 and not games.get("careful_won")
+
+
+def in_words(games):
+    """The count as sentences, for a model and for the person."""
+    careful = f" A player who reads what is shown and reacts to it won {games['careful_won']} of {games['careful']}." if games.get("careful") else ""
+    return f"Of {games['played']} games with random entries, {games['won']} were won and {games['lost']} lost. " \
+           f"A player who does not think won {games['thoughtless_won']} of {games['thoughtless']}.{careful}"
 
 
 def _ending(run):
@@ -210,9 +282,7 @@ def as_rule(found, characters):
         return []
     share, parts = characters // len(runs), [RULE]
     if games:
-        parts.append(f"It was also played {games['played']} times with random entries: {games['won']} times won, {games['lost']} "
-                     f"times lost, {games['broke']} times the program broke. A player who does not think won "
-                     f"{games['thoughtless_won']} of {games['thoughtless']} games.")
+        parts.append(f"It was also played by a program. {in_words(games)} The program broke {games['broke']} times.")
     for number, run in enumerate(runs, 1):
         title = f"=== Run {number}, {USERS[run['user']]}: {run['command']} ===\n"
         if number == 2:

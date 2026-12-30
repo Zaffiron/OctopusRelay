@@ -1,6 +1,7 @@
 """Bounded, non-streaming chat adapters for explicitly reviewed routes."""
 
 import json
+import re
 import time
 from datetime import timezone
 from decimal import Decimal, InvalidOperation
@@ -18,6 +19,7 @@ from .supervisor import PLAN_MESSAGE, PLAN_SCHEMA
 from .tryout import TRY_MESSAGE, TRY_SCHEMA
 
 MAX_RESPONSE_BYTES = 1_048_576
+BUSY_SECONDS = 30
 SYSTEM_MESSAGE = (
     "Return the user's message verbatim followed by exactly one newline. "
     "Output the text only, with no markup or explanation."
@@ -41,6 +43,7 @@ OVERHEAD = {kind: len(message.encode()) + len(json.dumps(response_format(kind, "
             for kind, (message, _) in STRUCTURED.items()}
 # Writing and judging code takes longer than the short answers of other requests.
 TIMEOUT_SECONDS = {"code": 180, "review": 180, "goal": 180, "try": 180}
+FENCED = re.compile(r"\A\s*```(?:json)?\s*\n(\{.*\})\s*```\s*\Z", re.DOTALL)
 # OpenRouter's longest limit is one day. A later reset time is not credible.
 MAX_RESET_SECONDS = 2 * 86400
 
@@ -70,6 +73,7 @@ class ChatAdapter:
     invalid_answer = None
     # The seconds to wait after a 429 without a time. With None, the route stops until someone looks at it.
     unnamed_wait = None
+    busy = b""
     timeouts = {"work": 30, "plan": 30, "list": 60, **TIMEOUT_SECONDS}
 
     def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit,
@@ -100,6 +104,15 @@ class ChatAdapter:
         try:
             return json.loads(error.read(MAX_RESPONSE_BYTES))["error"]["code"] == self.invalid_answer[1]
         except (OSError, HTTPException, ValueError, RecursionError, KeyError, TypeError):
+            return False
+
+    def _is_busy(self, error):
+        """Whether a 429 only means that another request of the same account is still being answered."""
+        if not self.busy or error.code != 429:
+            return False
+        try:
+            return self.busy in error.read(MAX_RESPONSE_BYTES)
+        except (OSError, HTTPException):
             return False
 
     def _options(self):
@@ -146,7 +159,7 @@ class ChatAdapter:
                 if structured and self._is_invalid_answer(error):
                     # The model's fault, not the request's: count it as an answer, so retries end.
                     return Result(b"")
-                delay = self._retry_delay(error.headers, time.time())
+                delay = BUSY_SECONDS if self._is_busy(error) else self._retry_delay(error.headers, time.time())
                 raise ProviderError(error.code, retry_after=delay) from None
             finally:
                 error.close()
@@ -178,7 +191,10 @@ class ChatAdapter:
             if not isinstance(content, str):
                 raise ValueError
             # Chat models usually drop the final newline. Every other byte must still match.
-            if not structured and not content.endswith("\n"):
+            if structured:
+                # Without an enforced form, some models put their JSON into a Markdown block.
+                content = FENCED.sub(r"\1", content)
+            elif not content.endswith("\n"):
                 content += "\n"
             output = content.encode()
         except (KeyError, IndexError, TypeError, ValueError):
@@ -247,7 +263,11 @@ class OpenRouterAdapter(ChatAdapter):
 class RequestyAdapter(ChatAdapter):
     url = "https://router.requesty.ai/v1/chat/completions"
     completion_limit_field = "max_tokens"
-    unnamed_wait = 600  # Its daily limit does not say when it ends.
+    # Its daily limit does not say when it ends. It also refuses now and then for other reasons, and was free again after 2 minutes.
+    unnamed_wait = 120
+    # Its free model thinks before each answer, and goes on after a caller has hung up. Until then the account is busy.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 900)
+    busy = b"limit of concurrent requests"  # A free account gets one answer at a time, also from two projects.
 
     def _check_response(self, payload, headers):
         super()._check_response(payload, headers)

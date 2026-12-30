@@ -117,10 +117,15 @@ def _check_path(path, files, allowed, protected):
                  "path_conflicts", f"{path} is a folder, or lies below a file.")
 
 
-def _find_loosely(content, find):
-    """The one place that matches find line by line, apart from blank lines and spaces at line ends. None if it is not one.
+def _indent(line):
+    return line[:len(line) - len(line.lstrip())]
 
-    Models lose such things when they copy. Indentation has to match, because it can carry meaning.
+
+def _replace_loosely(content, find, replace):
+    """Replace the one place that matches find line by line, apart from blank lines and spaces at line ends.
+
+    Models lose such things when they copy. If no place matches, all lines may also be too far left or right by the
+    same spaces, and the new text is then moved as much. Return None if there is not exactly one such place.
     """
     wanted = [line.rstrip() for line in find.splitlines() if line.strip()]
     lines, start = [], 0
@@ -128,9 +133,34 @@ def _find_loosely(content, find):
         if line.strip():
             lines.append((line.rstrip(), start, start + len(line.rstrip("\r\n"))))
         start += len(line)
-    places = [index for index in range(len(lines) - len(wanted) + 1)
-              if all(lines[index + step][0] == line for step, line in enumerate(wanted))] if wanted else []
-    return (lines[places[0]][1], lines[places[0] + len(wanted) - 1][2]) if len(places) == 1 else None
+    if not wanted:
+        return None
+
+    def places(moved):
+        return [index for index in range(len(lines) - len(wanted) + 1)
+                if moved(lines[index][0]) == [lines[index + step][0] for step in range(len(wanted))]]
+
+    def shift(texts, first):
+        """The texts moved so that the first line of find starts where the line first does, or None."""
+        there, here = _indent(first), _indent(wanted[0])
+        if there.endswith(here):
+            pad = there[:len(there) - len(here)]
+            return [pad + text if text.strip() else text for text in texts]
+        if not here.endswith(there):
+            return None
+        pad = here[:len(here) - len(there)]
+        return [text.removeprefix(pad) for text in texts] if all(
+            text.startswith(pad) for text in texts if text.strip()) else None
+    found, new = places(lambda first: wanted), replace.strip("\r\n")
+    if not found:
+        found = places(lambda first: shift(wanted, first))
+        moved = shift(new.split("\n"), lines[found[0]][0]) if len(found) == 1 else None
+        if moved is None:
+            return None
+        new = "\n".join(moved)
+    if len(found) != 1:
+        return None
+    return content[:lines[found[0]][1]] + new + content[lines[found[0] + len(wanted) - 1][2]:]
 
 
 def on_top_of(earlier, contents, before):
@@ -163,9 +193,9 @@ def apply_changes(answer, files, read, *, allowed=(), protected=()):
             except UnicodeDecodeError:
                 raise ChangeError("file_not_text", f"{path} is not a text file.") from None
             count = content.count(find)
-            place = _find_loosely(content, find) if not count else None
-            if place:
-                after[path] = (content[:place[0]] + replace.strip("\r\n") + content[place[1]:]).encode()
+            loose = _replace_loosely(content, find, replace) if not count else None
+            if loose is not None:
+                after[path] = loose.encode()
                 _require(len(after[path]) <= MAX_FILE_BYTES, "file_too_large", f"{path} would become too large.")
                 continue
             _require(count == 1, "find_not_unique" if count else "find_not_found",

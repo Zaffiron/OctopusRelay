@@ -29,7 +29,7 @@ class SimulatedProvider:
         if request.kind == "goal":
             return Result(b'{"seen": "Simulated", "results": [{"number": 1, "evidence": "Simulated", "met": true}], "summary": "Simulated"}')
         if request.kind == "try":
-            return Result(b'{"runs": [], "words": [], "won": ""}')
+            return Result(b'{"runs": [], "words": [], "won": "", "reactions": []}')
         if request.kind == "list":
             return Result(json.dumps({"requirements": [request.objective[:500]], "is_contest": False, "failure": "", "is_random": False, "variety": ""}).encode())
         if request.kind == "review":

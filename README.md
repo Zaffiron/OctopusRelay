@@ -116,11 +116,14 @@ and where a second model has to approve each change:
 
 - Before the plan, one AI writes down what your request means, as things that you can see or do. It sees no code. The
   page shows this list under "How your request was understood". The planner has to cover all of it, and whoever writes code sees it.
-- If your goal calls itself tiny, small, little or minimal, Relay joins the steps of the first plan into one task, unless they are too long for that.
+- If your goal calls itself tiny, small, little or minimal, Relay joins the steps of the first plan into one task. If they are too long for that, your goal itself is the task.
+- If your goal has fights and you say nothing else about them, the coder gets a ready set of rules and numbers for them, because free
+  models forget what makes a fight worth playing. In a simulation, careful players nearly always won, and random choices about 1 in 100.
 - When all tasks are done, Relay starts the result in the sandbox, without network. An AI says how: once like a user who knows
   what they do, once like one who does not think, and once with wrong entries.
 - A game or quiz is also played 30 times with random entries, for up to a minute. If players who do not think win
-  most of the time, if nobody ever wins, or if an entry breaks the program, then it is not done. Relay counts that itself, and no AI can overrule it.
+  most of the time, if nobody ever wins, or if an entry breaks the program, then it is not done. A third player reads what the
+  game shows and reacts to it as an AI suggests, for 10 more games, so a game that only careful players win is not called too hard. Relay counts that itself, and no AI can overrule it.
   This works only for programs that read typed lines, and if the AI names a text from the code that is shown only after a win.
 - An AI that did not write the work, if there is one, then compares the result and what happened with the list, point by
   point. The page shows it all under "How it was tried out".
@@ -448,7 +451,17 @@ Replace them only after verifying the actual route. To configure Groq, use
   requests a minute for all models together, no sale of data and no training. DeepInfra runs the models and does not keep
   requests. Vaaya keeps the first 200 characters of your text without contact details and keys. It promises no uptime.
   Buy no credit there and leave "Keep going on credit" off. An answer that does not say how many free tokens are left parks the route.
-- Neither was tried live yet. After a 429 that names no time, both are asked again after 10 minutes.
+- Requesty was tried live on 2026-12-30: answers take about half a minute, long ones several, and report a cost of 0. A free account
+  gets one answer at a time, also from two projects together, and a request goes on after the caller has hung up. Relay therefore
+  waits up to 15 minutes for an answer, and 30 seconds when the account is busy. Vaaya accepted a key, but opens its free models
+  only after you connect GitHub there once, so no answer was tried yet. After any other 429 that names no time, Requesty
+  is asked again after 2 minutes, and Vaaya after 10.
+- The model on Requesty is good for short answers, such as plans and reviews, and weak at writing whole programs. Its entry in Requesty's
+  list of models (read on 2026-12-30) names a compressed version (fp4), answers of at most 8,192 tokens, and no enforced form of
+  answers. Its thinking counts as part of the answer and took 6,400 tokens in one test, so long code is cut off. With the
+  enforced form it repeated one letter until the end in 2 of 3 tries. So give it a lower priority than a model that writes code, choose
+  "Only asked for" as the form of its answers, and use `completion` 8192 with `prompt` 14000 and `context_bytes` 40000, because it can
+  read a lot. The page uses these numbers if you leave them empty.
 - A model on your own computer needs no account or key. Start any server that speaks the
   OpenAI chat protocol, such as llama.cpp's `llama-server` or Ollama, and add a route with
   `"provider": "local"`, its `port`, and the model name that the server reports. Requests go only to

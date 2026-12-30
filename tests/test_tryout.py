@@ -26,6 +26,23 @@ while True:
         print("You die")
         break
 """
+FIGHT = """import random
+MOVES = {"swings": {"attack": (4, 6, 0), "block": (3, 2, 0), "heal": (0, 6, 4)},
+         "raises its shield": {"attack": (0, 3, 0), "block": (0, 2, 0), "heal": (0, 0, 5)},
+         "winds up for a big hit": {"attack": (8, 3, 0), "block": (0, 5, 0), "heal": (0, 9, 4)}}
+life = 30
+for enemy in (12, 16, 30):
+    while enemy > 0 and life > 0:
+        move = random.choice(list(MOVES))
+        print(f"You have {life}, it has {enemy}. It {move}.")
+        while (choice := input("attack, block or heal> ")) not in MOVES[move]:
+            print("attack, block or heal")
+        deals, costs, heals = MOVES[move][choice]
+        enemy -= deals
+        if enemy > 0:
+            life = min(30, life + heals) - costs
+print("You win" if life > 0 else "You die")
+"""
 COMMAND = "python3 game.py"
 
 
@@ -33,11 +50,11 @@ def plan(**changes):
     return {"runs": [{"user": "good", "command": COMMAND, "input": "hit\nblock", "repeat": True},
                      {"user": "thoughtless", "command": COMMAND, "input": "rest", "repeat": False},
                      {"user": "mistaken", "command": COMMAND, "input": "\nfly\nhit", "repeat": True}],
-            "words": ["hit", "block", "rest"], "won": "After a long fight", **changes}
+            "words": ["hit", "block", "rest"], "won": "After a long fight", "reactions": [], **changes}
 
 
 def games(**changes):
-    return {"played": 30, "won": 10, "lost": 20, "broke": 0, "thoughtless": 5, "thoughtless_won": 0, "error": "", **changes}
+    return {"played": 30, "won": 10, "lost": 20, "broke": 0, "thoughtless": 5, "thoughtless_won": 0, "careful": 10, "careful_won": 0, "error": "", **changes}
 
 
 class PlanTests(unittest.TestCase):
@@ -56,7 +73,8 @@ class PlanTests(unittest.TestCase):
     def test_what_follows_from_the_count(self):
         for easy, hard, count in ((False, False, None), (False, False, games()), (True, False, games(won=21, lost=9)),
                                   (True, False, games(thoughtless_won=3)), (True, False, games(won=5, lost=0)),
-                                  (False, False, games(won=0, lost=0)), (False, True, games(won=0, lost=30))):
+                                  (False, False, games(won=0, lost=0)), (False, True, games(won=0, lost=30)),
+                                  (False, False, games(won=0, lost=30, careful_won=9)), (False, False, games(won=0, lost=30, careful=0))):
             with self.subTest(count):
                 self.assertEqual((tryout.too_easy(count), tryout.too_hard(count)), (easy, hard))
 
@@ -88,12 +106,28 @@ class TryTests(RepositoryCase):
         self.assertEqual((count["played"], count["won"] + count["lost"], count["broke"]), (12, 12, 0))
         self.assertEqual((count["thoughtless"], count["thoughtless_won"]), (tryout.THOUGHTLESS_GAMES, 0))
         [text] = tryout.as_rule(found, 4000)
-        for part in ("12 times with random entries", "won 0 of 5 games", "The same entries as in run 1", "Entered: hit | block, and again"):
+        for part in ("Of 12 games with random entries", "won 0 of 5.", "The same entries as in run 1", "Entered: hit | block, and again"):
             self.assertIn(part, text)
+
+    def test_the_recipe_for_fights_and_a_player_who_reacts(self):
+        """A game made exactly by the recipe: careless players lose it, and one who reads the hints wins."""
+        self.commit({"game.py": FIGHT})
+        repo = Repository(self.repo)
+        asked = plan(runs=[{"user": "good", "command": COMMAND, "input": "attack", "repeat": True},
+                           {"user": "thoughtless", "command": COMMAND, "input": "attack", "repeat": True}],
+                     words=["attack", "block", "heal"], won="You win", reactions=[["swings", "block"], ["raises", "heal"], ["winds up", "attack"]])
+        with patch.object(tryout, "GAMES", 12):
+            found = tryout.carry_out(repo, repo.head("HEAD"), asked)
+        count = found["games"]
+        self.assertEqual(count["careful"], tryout.CAREFUL_GAMES)
+        self.assertGreaterEqual(count["careful_won"], 9)
+        self.assertGreater(count["lost"], 9)
+        self.assertFalse(tryout.too_easy(count) or tryout.too_hard(count))
+        self.assertIn(f"reacts to it won {count['careful_won']} of 10", tryout.as_rule(found, 4000)[0])
 
     def test_easy_hard_and_broken_games(self):
         self.assertTrue(tryout.too_easy(self.carry_out(plan(), life=500)["games"]))
-        self.assertTrue(tryout.too_hard(self.carry_out(plan(words=["rest"]), life=1)["games"]))
+        self.assertTrue(tryout.too_hard(self.carry_out(plan(words=["rest"], reactions=[["block or rest", "rest"]]), life=1)["games"]))
         broken = self.carry_out(plan(), check=False)["games"]
         self.assertEqual(broken["broke"], 1)
         self.assertIn("IndexError", broken["error"])
@@ -116,10 +150,10 @@ else:
         repo = Repository(self.repo)
         runs = [{"user": "good", "command": COMMAND, "input": "go\nq", "repeat": True}]
         with patch.object(tryout, "GAMES", 3):
-            count = tryout.carry_out(repo, repo.head("HEAD"), {"runs": runs, "words": [], "won": "You win"})["games"]
+            count = tryout.carry_out(repo, repo.head("HEAD"), {**tryout.NOTHING, "runs": runs, "won": "You win"})["games"]
             self.assertEqual((count["played"], count["won"]), (3, 3))
             self.commit({"game.py": "print('Fight for victory!')\ninput('You won!')\n"})
-            self.assertIsNone(tryout.carry_out(repo, repo.head("HEAD"), {"runs": runs, "words": [], "won": ""})["games"])
+            self.assertIsNone(tryout.carry_out(repo, repo.head("HEAD"), {**tryout.NOTHING, "runs": runs})["games"])
 
     def test_a_tool_reads_its_input_once(self):
         self.commit({"up.py": "import sys\nprint(sys.stdin.read().upper())\n"})

@@ -82,6 +82,20 @@ class AnswerTests(unittest.TestCase):
             self.assert_reason("find_not_found", self.apply, ("a.py", find, "y"), contents={"a.py": body})
         self.assert_reason("find_not_found", self.apply, ("a.py", "x\n\ny", "z"), contents={"a.py": b"x\ny\nx\ny\n"})
 
+    def test_a_copy_may_be_moved_as_a_whole(self):
+        """Seen live: a correct repair was refused, because one line had lost four of its spaces."""
+        body = b"while True:\n    if boss:\n        if hp:\n            show(hp)\n    ask()\n"
+        wanted = {"a.py": b"while True:\n    if boss:\n        if hp > 0:\n            show(hp)\n\n            hint()\n    ask()\n"}
+        self.assertEqual(self.apply(("a.py", "    if hp:\n        show(hp)\n", "    if hp > 0:\n        show(hp)\n\n        hint()\n"),
+                                    contents={"a.py": body}), wanted)
+        self.assertEqual(self.apply(("a.py", "          if hp:\n              show(hp)", "          if hp > 0:\n              show(hp)\n\n              hint()"),
+                                    contents={"a.py": body}), wanted)
+        twice = body + b"def b():\n  if hp:\n      show(hp)\n"
+        for find, replace, content in (("      if hp:\n          show(hp)", "", twice),  # It could be either.
+                                       ("      if hp:\n        show(hp)", "", body),  # The lines moved against each other.
+                                       ("          if hp:\n              show(hp)", "if hp > 0:", body)):  # The new text cannot move as much.
+            self.assert_reason("find_not_found", self.apply, ("a.py", find, replace), contents={"a.py": content})
+
     def test_rejects_edits_that_do_not_fit(self):
         contents = {"a.py": b"xx", "bin": b"\xff", "big": b"x" * (MAX_FILE_BYTES + 1), "folder/c": b""}
         for reason, change in (("find_not_found", ("a.py", "y", "z")), ("find_not_unique", ("a.py", "x", "z")),
