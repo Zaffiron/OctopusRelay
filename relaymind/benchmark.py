@@ -1,18 +1,21 @@
 """Compare the models: each gets the same exercises, one request for each, and the answers are checked here.
 
 A comparison is stored as a project of its own kind, so quotas, privacy rules, waiting, pausing and
-restarts work as in any other. Its code lives in a throwaway repository and never touches the person's.
+restarts work as in any other. It keeps its own copy of every exercise with its hidden tests, so an
+update of this program in the middle of it cannot mix two revisions of them. Its code lives in a throwaway repository and never touches the person's.
 """
 
+import hashlib
 import json
 from contextlib import contextmanager
+from dataclasses import asdict
 from statistics import median
 from tempfile import TemporaryDirectory
 
 from . import sandbox
 from .changes import ChangeError, apply_changes, parse_answer
 from .context import Context
-from .exercises import EXERCISES, HIDDEN_TEST
+from .exercises import EXERCISES, HIDDEN_TEST, Exercise
 from .providers import Request, policy_rejection
 from .repository import Repository
 from .review import ReviewError, parse_review, review_rules
@@ -38,7 +41,7 @@ def start(app):
         # Exercise by exercise, so that the services take turns.
         app.db.executemany(
             "INSERT INTO tasks(project,objective,acceptance,kind) VALUES(?,?,?,'exercise')",
-            [(pid, exercise.task, json.dumps({"exercise": exercise.name, "route": route}))
+            [(pid, exercise.task, json.dumps({"exercise": asdict(exercise), "route": route}))
              for exercise in EXERCISES.values() for route in routes])
         event(app.db, pid, "COMPARISON_STARTED", routes=routes)
     return pid
@@ -62,9 +65,10 @@ def _commit(repo, base, contents):
 
 def run_exercise(app, task, project):
     wanted = json.loads(task["acceptance"])
-    exercise = EXERCISES.get(wanted["exercise"])
-    if not exercise:
-        raise ValueError("This comparison is from another version. Start a new one")
+    if isinstance(wanted["exercise"], str):  # Only the name: from before the exercises were kept.
+        raise ValueError("This comparison was started with an older version, and its exercises may have changed since. "
+                         "Compare again")
+    exercise = Exercise(**wanted["exercise"])
     barred = {route.key for route in app.router.routes} - {wanted["route"]}
     with scratch(exercise.files, *([exercise.change] if exercise.verdict else [])) as (repo, *commits):
         # Find out before spending a request whether the sandbox works here at all.
@@ -122,7 +126,7 @@ def latest(app):
     project = app.db.execute("SELECT * FROM projects WHERE policy=? ORDER BY id DESC LIMIT 1", (POLICY,)).fetchone()
     if not project:
         return None
-    routes = {}
+    routes, pinned = {}, {}
     # A route can fail several times before it answers. The last attempt is the one that counts.
     for row in app.db.execute(
             """SELECT tasks.*, attempts.status, checks.status AS result,
@@ -133,16 +137,26 @@ def latest(app):
                LEFT JOIN checks ON checks.attempt=attempts.id
                LEFT JOIN provider_drafts ON provider_drafts.attempt=attempts.id WHERE project=? ORDER BY tasks.id""", (project["id"],)):
         wanted = json.loads(row["acceptance"])
-        exercise, done = EXERCISES.get(wanted["exercise"]), row["state"] == "ACCEPTED"
+        kept, done = wanted["exercise"], row["state"] == "ACCEPTED"
+        if isinstance(kept, str):
+            exercise = EXERCISES.get(kept)
+        else:
+            exercise = Exercise(**kept)
+            pinned[exercise.name] = kept
         if exercise:
             routes.setdefault(wanted["route"], []).append({
                 "title": exercise.title, "kind": exercise.kind, "state": row["state"], "retry_at": row["retry_at"],
                 "solved": row["status"] == "SOLVED" if done else None, "result": row["result"] if done else None,
                 "seconds": row["seconds"] if done else None, "tokens": row["tokens"] if done else None})
     started = app.db.execute("SELECT CAST(strftime('%s', min(created)) AS INTEGER) FROM events WHERE project=?", (project["id"],)).fetchone()[0]
-    return {"id": project["id"], "paused": project["paused"], "started": started, "routes": [
+    return {"id": project["id"], "paused": project["paused"], "started": started, "revision": _revision(pinned) if pinned else None, "routes": [
         {"route": route, "exercises": rows, "code": _score(rows, "code"), "review": _score(rows, "review"),
          "seconds": _middle(rows, "seconds"), "tokens": _middle(rows, "tokens")} for route, rows in routes.items()]}
+
+
+def _revision(exercises):
+    """Names one state of the exercises and their tests. Results are only comparable if it is the same."""
+    return hashlib.sha256(json.dumps(exercises, sort_keys=True).encode()).hexdigest()[:8]
 
 
 def _score(rows, kind):
