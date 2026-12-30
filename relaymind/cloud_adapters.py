@@ -249,3 +249,9 @@ class LocalAdapter(ChatAdapter):
         self.url = f"http://127.0.0.1:{port}/v1/chat/completions"
         # Never through a proxy: that would send the request to another computer.
         self._opener = LocalOpener(build_opener(ProxyHandler({}), RejectRedirects()))
+        self.port, self.wake = port, None
+
+    def invoke(self, model, request):
+        if self.wake:
+            self.wake(self.port)  # Starts the server if it is off, and waits until the model is loaded.
+        return super().invoke(model, request)

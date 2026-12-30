@@ -56,6 +56,7 @@ On the page you can:
 - **Manage AI services:** add, change, turn off or remove them, and see whether each is ready, which data it may see
   and what is left of its quotas. These count the use in the chosen folder only. You confirm the free plan and the terms yourself, for 90 days at a time.
 - **Compare the AI models** with the same exercises. See [below](#compare-the-ai-models).
+- **Use it from your phone.** See [below](#use-it-from-your-phone).
 
 On Windows, projects can stay where they are, such as in `Documents\GitHub`. Their progress is kept in your Linux home folder,
 in `~/.local/share/octopus-relay`, because a database is not safe on a Windows drive there. If you move or rename such a
@@ -333,14 +334,35 @@ command returns. Inspect `events` for the reasons. Access denials and
 429s with unknown reset times park the affected route persistently. "Use it again" on
 the page clears that once you solved the cause.
 
+## Use it from your phone
+
+Your phone can open the same page while your computer is awake and Octopus Relay is open on it. The way there is
+[Tailscale](https://tailscale.com/download), an app that connects only your own devices, with everything encrypted.
+
+1. Install Tailscale on the computer and on the phone, and sign in to the same account on both. On Windows, install it in
+   Windows, not in WSL.
+2. On the computer, choose **Phone** and **Turn it on**. The page shows an address, such as `http://my-pc:8765`.
+3. Open that address on the phone. On the computer, choose **Show a code**, and type the code on the phone.
+
+After that, the phone only needs the address. Being in your Tailscale network is not enough: each device needs a code, which
+works once, for ten minutes, and ends after five wrong tries. **Phone** lists the approved devices, and **Remove** ends the
+access of one at once. **Turn it off** closes the way for all. An approved phone can do nearly everything the page can, also run
+projects, merge results and change AI services. It cannot approve other devices or stop Octopus Relay.
+
+Octopus Relay itself still listens on the computer only, and refuses requests that come through Tailscale's Funnel, which
+would open it to the internet. It sets one rule in Tailscale, which `tailscale serve status` shows, and never replaces another.
+The phone cannot wake the computer or start Octopus Relay.
+
 ## Use the AI of your coder
 
 With AI-Companion-Z beside the Octopus Relay folder or beside one of your project folders, **AI services** offers the
 Qwen4 model of its coder. Name, port and sizes come from the coder's own settings.
 
 1. Choose **Add Qwen4 Local**, tick the box and choose **Add**.
-2. Choose **Start the model**. This opens the coder's `run-qwen4-ud-iq2_xs.bat` in a window of its own. Close that
-   window to stop the model. If the model runs already, for the coder, both use the same one, and requests wait their turn.
+2. The model starts by itself when a project needs it, or when you choose **Start the model**. This opens the coder's
+   `run-qwen4-ud-iq2_xs.bat` in a window of its own. Close that window to stop the model. A project that still runs opens it
+   again, so pause the project or turn the service off first. After a start that did not work, only the button tries again.
+   If the model runs already, for the coder, both use the same one, and requests wait their turn.
 3. Add a second, different model, such as a free one from Groq, or approve changes yourself. No model reviews its own work.
    On a private project, only a service that may see private data can help.
 
