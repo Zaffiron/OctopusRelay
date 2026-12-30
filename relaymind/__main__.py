@@ -48,6 +48,8 @@ def main():
                       help="with --check, existing tests and test settings may change too")
     plan.add_argument("--no-review", action="store_true",
                       help="with --check, accept changes without the approval of a second model")
+    plan.add_argument("--consensus", action="store_true",
+                      help="with --check, let several models propose a plan and one decide")
     plan.add_argument("--when-stuck", choices=("switch", "ask"), default="switch",
                       help="with --check, after two wrong changes let another model take over (switch, the default) "
                            "or stop for you (ask)")
@@ -116,12 +118,14 @@ def main():
                 return
             if args.command == "plan":
                 if args.check is None and (args.allow or args.edit_tests or args.no_review or args.read_only
-                                           or args.when_stuck != "switch"):
-                    raise ValueError("--allow, --edit-tests, --no-review, --when-stuck and --read-only need --check")
+                                           or args.when_stuck != "switch" or args.consensus):
+                    raise ValueError("--allow, --edit-tests, --no-review, --when-stuck, --consensus and --read-only need --check")
+                if args.consensus and args.step:
+                    raise ValueError("--consensus is about splitting the goal into tasks. Leave out --step")
                 coding = None if args.check is None else Coding(
                     shlex.split(args.check), [str(Path(path).absolute()) for path in args.read_only],
                     [str(PurePosixPath(path)) for path in args.allow], args.edit_tests,
-                    not args.no_review, args.when_stuck)
+                    not args.no_review, args.when_stuck, args.consensus)
                 pid = app.plan(args.goal, args.step, policy=args.routing, privacy=args.privacy, coding=coding,
                                supervise=args.routing == "zero-cost" and not args.step)
             elif args.command == "retry":

@@ -53,6 +53,9 @@ def project_status(app, pid):
     accepted = app.db.execute(
         "SELECT version,supervisor,proposal FROM plans WHERE project=? ORDER BY version DESC", (pid,)).fetchone()
     supervised = {"plan": {**accepted, "proposal": json.loads(accepted["proposal"])}} if accepted else {}
+    for task in tasks:
+        if task["kind"] == "plan" and (proposals := app.proposals(task["id"])):
+            supervised["proposals"] = [{"route": route, "proposal": proposal} for route, proposal in proposals]
     stored = app.project(pid)
     return {**stored, **supervised, "coding": json.loads(stored["coding"]) if stored["coding"] else None,
             "tasks": tasks}
@@ -336,7 +339,7 @@ def create_project(app, form):
     steps = lines("steps")
     coding = Coding(shlex.split(str(form.get("check") or "")), [], lines("allowed"),
                     form.get("edit_tests") is True, form.get("review") is not False,
-                    form.get("stuck") or "switch")
+                    form.get("stuck") or "switch", form.get("consensus") is True and not steps)
     return app.plan(str(form.get("goal") or "").strip(), steps, policy="zero-cost", privacy=form.get("privacy"),
                     supervise=not steps, coding=coding)
 

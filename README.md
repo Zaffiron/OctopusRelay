@@ -89,8 +89,22 @@ plan is accepted, its tasks need no supervisor.
 `status` shows the accepted proposal. The controller does not check the
 supervisor's own acceptance criteria. Without `--check`, workers return the
 objective as text and that is what it verifies. With `--check`, the criteria go to
-the worker and the check command decides. Plan revision, escalation and consensus
-are not built yet.
+the worker and the check command decides. Changing a plan that was
+accepted is not built yet.
+
+#### Ask several models for a plan
+
+A wrong split of a big goal costs more than any single task. With "Ask several AI models for a plan, and let one decide"
+in the New project form (under More settings), or `plan --consensus`, up to three different models each propose a plan
+without seeing the others. Then one more model picks the best or combines them, and says why. It gets the
+proposals without the names of their authors. If there is no other model left, one of the authors decides.
+
+- It takes 3 or 4 requests instead of 1, so it is off unless you choose it.
+- The final plan has to pass the same checks as any other, and quotas and privacy rules stay the same.
+- Every proposal is kept, so a restart does not ask for it again. The project page shows them under "How this plan came about".
+- A model that is not available soon is left out. With one model it works as without this choice. If nobody gives a usable
+  decision, the first proposal becomes the plan.
+- Whether the plans get better was not measured.
 
 ## Workers that write code
 

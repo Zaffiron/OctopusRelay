@@ -67,7 +67,7 @@ const REASONS = {
   attempted_this_run: "it already failed in this run", quota_exhausted: "its quota is used up",
   classification_not_approved: "it is not approved for data this private", context_too_large: "the task is too large for it",
   private_data_terms_unverified: "its terms for private data are not reviewed",
-  wrote_the_change: "it wrote the change itself", request_exceeds_quota: "one request would exceed its quota",
+  wrote_the_change: "it wrote the change itself", not_asked_again: "it is not asked again", request_exceeds_quota: "one request would exceed its quota",
   access_denied: "it refused the API key", billing_required: "it asked for payment",
   route_safety_violation: "its answer did not match the reviewed free model",
   rate_limit_reset_unknown: "it refused a request and did not say until when",
@@ -76,7 +76,7 @@ const REASONS = {
   answer_not_json: "the answer was cut off or not in the required format",
   rate_limited: "it reached its limit", transient_failure: "it did not answer",
 };
-Object.assign(REASONS, { tried_again: "you gave it new tries", given_back: "you gave it back to the AI services",
+Object.assign(REASONS, { plan_proposed: "it proposed a plan", tried_again: "you gave it new tries", given_back: "you gave it back to the AI services",
   find_not_found: "it wanted to replace text that is not in the file", timeout: "the check took too long", conflict: "it clashed with accepted work" });
 const reason = code => REASONS[code] ?? String(code).replaceAll("_", " ");
 
@@ -201,6 +201,19 @@ function eventRow(event, numbers) {
     time.toLocaleTimeString([], { timeStyle: "medium" })), el("span", {}, name ? `${name}: ${text}` : text));
 }
 
+/** Who planned the tasks and why like this, with the plans that others proposed. */
+function planStory({ plan, proposals = [] }) {
+  if (!plan && !proposals.length) return null;
+  const several = proposals.length > 1, authors = list(proposals.map(item => service(item.route)));
+  return el("details", { dataset: { key: "plan" } }, el("summary", {}, "How this plan came about"),
+    several && el("p", {}, `${authors} each proposed a plan, without seeing the others.`),
+    plan ? el("p", {}, el("b", {}, several ? `${service(plan.supervisor)} decided: ` : `Planned by ${service(plan.supervisor)}: `), plan.proposal.rationale)
+      : el("p", {}, "The plan is not decided yet."),
+    plan?.proposal.risks.length > 0 && [el("p", {}, el("b", {}, "Open risks it named")), el("ul", {}, plan.proposal.risks.map(risk => el("li", {}, risk)))],
+    several && proposals.map(({ route, proposal }) => [el("p", {}, el("b", {}, `Proposed by ${service(route)}`)),
+      el("ol", {}, proposal.tasks.map(task => el("li", {}, task.objective)))]));
+}
+
 function projectPage(project) {
   const work = project.tasks.filter(task => task.kind === "work"), planning = project.tasks.find(task => task.kind === "plan");
   const numbers = new Map(work.map((task, index) => [task.id, index + 1]));
@@ -234,6 +247,7 @@ function projectPage(project) {
     el("section", {}, el("h2", {}, "Tasks"), el("ol", { className: "rows" },
       planning && planning.state !== "ACCEPTED" && taskRow(planning, project, numbers),
       work.map(task => taskRow(task, project, numbers)))),
+    planStory(project),
     done > 0 && el("section", {}, el("h2", {}, "Accepted work"),
       el("p", {}, project.merged ? "It is in your files." : "Your own files are unchanged. Read the result before you take it over."),
       el("div", { className: "buttons" },
@@ -529,6 +543,8 @@ function newProject() {
       options: [["switch", "A different AI model takes over"], ["ask", "Stop, so that I can use my own AI chat"]],
       help: "Your own AI chat stays available for every open task, whatever you choose." },
     { name: "review", label: "A second AI model must approve each change", type: "checkbox", value: true, advanced: true },
+    { name: "consensus", label: "Ask several AI models for a plan, and let one decide", type: "checkbox", value: false, advanced: true,
+      help: "For big goals. It takes 3 or 4 requests instead of 1 to split the goal into tasks, and at least two different models." },
     { name: "steps", label: "Your own tasks, one per line", type: "textarea", advanced: true,
       help: "Leave this empty to let an AI split the goal into tasks." },
     { name: "allowed", label: "Only these files or folders may change, one per line", type: "textarea", advanced: true,

@@ -81,6 +81,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .state { font-size: .875rem; font-weight: 600; color: var(--quiet); text-align: right; }
 .good { color: var(--good); } .busy { color: var(--accent); } .warn { color: var(--warn); } .bad { color: var(--bad); }
 summary { padding: .25rem 0; cursor: pointer; color: var(--accent); font-size: .875rem; }
+details > p { margin: .5rem 0; font-size: .875rem; overflow-wrap: anywhere; }
 details li { margin: .25rem 0 .25rem 1.25rem; font-size: .875rem; }
 .log { max-height: 22rem; overflow: auto; }
 .log li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: .5rem; padding: .375rem 1rem; font-size: .875rem; }
