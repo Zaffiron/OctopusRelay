@@ -107,6 +107,8 @@ select, textarea, .field input:not([type=checkbox]) { width: 100%; font: inherit
 textarea, .field input:not([type=checkbox]) { padding: .5rem .75rem; }
 .field select, .field input:not([type=checkbox]) { min-height: 2.75rem; }
 .field select { padding: 0 .5rem; }
+.choices { margin: 0; padding: 0; border: 0; gap: .5rem; }
+.choices legend { padding: 0; margin-bottom: .5rem; font-weight: 600; }
 textarea { min-height: 5rem; resize: vertical; }
 details.more-settings > div { display: grid; gap: 1.125rem; padding-top: .75rem; }
 dialog:has(.changes) { width: min(64rem, calc(100vw - 2rem)); }

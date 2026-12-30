@@ -14,6 +14,7 @@ from .manual import CHAT, PERSON, answer_in, chat_route, prompt
 from .parallel import Traffic, run_all
 from .providers import CLASSIFICATIONS, CREDENTIAL_MARKER, ProviderError, Request
 from .repository import Repository
+from .revision import next_version, pending, remaining, replace_open_tasks
 from .review import MAX_INVALID_REVIEWS, ReviewError, as_feedback, model_name, parse_review, review_rules
 from .routing import Router
 from .store import connect, event, is_current, transaction
@@ -160,7 +161,7 @@ class Controller:
         for path in coding.read_only:
             sandbox.shared_path(path, self.repo)
 
-    def _accept_plan(self, project, tasks, supervisor):
+    def _accept_plan(self, project, tasks, supervisor, replaced=0):
         """tasks holds (objective, acceptance, numbers of the tasks it needs, counting from 1).
 
         Text tasks are accepted on their exact bytes.
@@ -171,7 +172,8 @@ class Controller:
                                        (project, objective, acceptance)).lastrowid)
             self.db.executemany("INSERT INTO dependencies VALUES(?,?)",
                                 [(ids[-1], ids[number - 1]) for number in waits_for])
-        event(self.db, project, "PLAN_ACCEPTED", supervisor=supervisor, version=1, tasks=len(tasks))
+        event(self.db, project, "PLAN_ACCEPTED", supervisor=supervisor, version=next_version(self.db, project),
+              tasks=len(tasks), replaced=replaced)
 
     def project(self, pid):
         row = self.db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
@@ -294,7 +296,7 @@ class Controller:
         while True:
             seen = self.traffic.seen()
             with transaction(self.db):
-                if self.project(task["project"])["paused"]:
+                if self.project(task["project"])["paused"] or task["kind"] == "work" and pending(self.db, task["project"]):
                     return
                 admission, deadline, busy = self.router.select(task, request_for, excluded, barred, last)
                 if admission is None and not busy:
@@ -418,6 +420,10 @@ class Controller:
             raise ValueError("Project ref diverged from last accepted checkpoint")
         return head
 
+    def _newest(self, project):
+        """The newest accepted commit, also before the first run made the project's ref."""
+        return self._project_head(project) if self.repo.git("for-each-ref", project["ref"]) else project["base"]
+
     def execute_code(self, task, project, coding):
         """Ask for a change, check it in the sandbox, have it reviewed if the project wants it, and merge it.
 
@@ -445,11 +451,15 @@ class Controller:
                 return
 
     def _taken_by_person(self, task):
-        """Whether a person took the task over, or approved its change, while it waited for a route."""
+        """Whether a person took the task over, approved its change, or changed the task while a run held it.
+
+        Only a change of the task moves the fence without an attempt.
+        """
         return self.db.execute(
             """SELECT state='MANUAL' OR EXISTS(SELECT 1 FROM attempts WHERE task=tasks.id AND fence=tasks.fence
                                                AND fence>? AND provider LIKE 'manual/%')
-               FROM tasks WHERE id=?""", (task["fence"], task["id"])).fetchone()[0]
+                      OR fence>? AND NOT EXISTS(SELECT 1 FROM attempts WHERE task=tasks.id AND fence=tasks.fence)
+               FROM tasks WHERE id=?""", (task["fence"], task["fence"], task["id"])).fetchone()[0]
 
     def _candidate(self, task):
         """The change of a task that passed its check and is not merged yet, with its review if there is one."""
@@ -575,9 +585,11 @@ class Controller:
             if self.db.execute("""SELECT 1 FROM dependencies JOIN tasks ON tasks.id=needs
                                   WHERE task=? AND state!='COMMITTED'""", (tid,)).fetchone():
                 raise ValueError("This task has to wait for others")
+            if pending(self.db, task["project"]):
+                raise ValueError("A new plan is being made. Wait for it, or keep the old plan first")
             if self._candidate(task):
                 raise ValueError("This task already has a change that passed its check")
-            base = self._project_head(project) if self.repo.git("for-each-ref", project["ref"]) else project["base"]
+            base = self._newest(project)
             with transaction(self.db):
                 self.db.execute("INSERT OR REPLACE INTO handoffs VALUES(?,?)", (tid, base))
                 self.transition(task, "MANUAL", update_attempt=False)
@@ -734,10 +746,10 @@ class Controller:
     def _plan_request(self, task, project, coding, material=()):
         context = None
         if coding:
-            context = Context(self.repo, self.repo.files(project["base"]), goal=project["goal"],
+            context = Context(self.repo, self.repo.files(self._newest(project)), goal=project["goal"],
                               task=project["goal"], check=shlex.join(coding.check), rules=[
                                   *CODE_PLAN_RULES, *coding.rules(), *([HINT + task["hint"]] if task["hint"] else []),
-                                  *material])
+                                  *remaining(self, task), *material])
 
         def request_for(route):
             room = route.context_bytes - len(task["objective"].encode()) - 2
@@ -758,11 +770,12 @@ class Controller:
         """The plan, its tasks and their events are accepted together or not at all."""
         with transaction(self.db):
             self.db.execute("INSERT INTO plans VALUES(?,?,?,?,?)",
-                            (task["project"], 1, task["id"], supervisor, json.dumps(proposal)))
+                            (task["project"], next_version(self.db, task["project"]), task["id"], supervisor, json.dumps(proposal)))
             self.transition(task, "ACCEPTED", update_attempt=attempt is not None, provider=supervisor, attempt=attempt)
+            replaced = replace_open_tasks(self, task["project"])
             self._accept_plan(task["project"], [
                 (t["objective"], t["acceptance"] if coding else t["objective"] + "\n", waits_for)
-                for t, waits_for in zip(proposal["tasks"], needs(proposal))], supervisor)
+                for t, waits_for in zip(proposal["tasks"], needs(proposal))], supervisor, replaced)
 
     def proposals(self, tid):
         """(route, proposal) for each model that proposed a plan since the last new tries, oldest first."""
@@ -900,19 +913,6 @@ class Controller:
         if project["policy"] == benchmark.POLICY:
             return self._compare(project, single_step, parallel)
         coding = Coding(**json.loads(project["coding"])) if project["coding"] else None
-        planning = self.db.execute(
-            "SELECT * FROM tasks WHERE project=? AND kind='plan' AND state!='ACCEPTED'", (pid,)
-        ).fetchone()
-        if planning:
-            task = dict(planning)
-            self.requeue_interrupted(task)
-            if project["paused"] or task["state"] == "NEEDS_REVIEW":
-                return
-            self.supervise(task, project, coding)
-            if task["state"] != "ACCEPTED":
-                return
-            if single_step:
-                return True
         ref = project["ref"]
         started = []
         self.traffic = Traffic()
@@ -925,6 +925,20 @@ class Controller:
             self.requeue_interrupted(task)
             if task["state"] == "PREPARED":
                 self.reconcile(task, ref)
+        if planning := pending(self.db, pid):
+            task = dict(planning)
+            self.requeue_interrupted(task)
+            if project["paused"] or task["state"] == "NEEDS_REVIEW":
+                return
+            try:
+                self.supervise(task, project, coding)
+            except StaleTask:
+                if not self._taken_by_person(task):
+                    raise  # Otherwise the person kept the old plan meanwhile.
+            if pending(self.db, pid):
+                return
+            if single_step:
+                return True
         if not self.repo.git("for-each-ref", ref) and not self.db.execute(
                 "SELECT 1 FROM checkpoints JOIN tasks ON tasks.id=task WHERE project=?", (pid,)).fetchone():
             self.repo.advance(ref, "0" * len(project["base"]), project["base"])
@@ -933,16 +947,18 @@ class Controller:
             return
 
         def next_tasks(room):
-            if self.project(pid)["paused"] or single_step and any(
+            if self.project(pid)["paused"] or pending(self.db, pid) or single_step and any(
                     task["state"] == "COMMITTED" for task in started):
                 return []
+            held = {task["id"]: task["fence"] for task in started}
             current = tasks()
             open_ = {task["id"] for task in current if task["state"] != "COMMITTED"}
             waiting = {row["task"] for row in self.db.execute("SELECT * FROM dependencies")
                        if row["needs"] in open_}
             ready = [task for task in current
                      if task["state"] in ("QUEUED", "RETRY_WAIT", "BLOCKED") and task["id"] not in waiting
-                     and task["id"] not in {earlier["id"] for earlier in started}][:room]
+                     # A task that a person changed meanwhile may start again.
+                     and task["fence"] > held.get(task["id"], -1)][:room]
             started.extend(ready)
             return ready
 
@@ -952,6 +968,8 @@ class Controller:
         else:
             run_all(next_tasks, self._worker(project, coding), limit=parallel, stop=self.traffic.stop)
         self._project_head(project)
+        if (planning := pending(self.db, pid)) and planning["state"] == "QUEUED" and not self.project(pid)["paused"]:
+            return True if single_step else self.run(pid, parallel=parallel)
         return single_step and any(task["state"] == "COMMITTED" for task in started) and any(
             task["state"] != "COMMITTED" for task in tasks())
 

@@ -92,8 +92,7 @@ plan is accepted, its tasks need no supervisor.
 `status` shows the accepted proposal. The controller does not check the
 supervisor's own acceptance criteria. Without `--check`, workers return the
 objective as text and that is what it verifies. With `--check`, the criteria go to
-the worker and the check command decides. Changing a plan that was
-accepted is not built yet.
+the worker and the check command decides.
 
 #### Ask several models for a plan
 
@@ -108,6 +107,28 @@ proposals without the names of their authors. If there is no other model left, o
 - A model that is not available soon is left out. With one model it works as without this choice. If nobody gives a usable
   decision, the first proposal becomes the plan.
 - Whether the plans get better was not measured.
+
+#### Change the plan on the way
+
+In projects that change code you can change everything that is not done yet. Accepted work always stays.
+
+- **By hand:** "Add a task", "Change" and "Remove" on the project page. You also choose which tasks have to be done first.
+  A task with a new text starts again with new tries. When a task is removed, those that waited for it wait for what it waited for.
+- **With an AI:** "Let an AI plan the rest again". Say what should be different. The planner sees what is done, what is open and what
+  went wrong with it. Its plan replaces all open tasks and has to pass the same checks as the first one. If the project asks
+  several models for a plan, it does so again.
+- Until a new plan is there, no other task starts. If none comes back, or you change your mind, choose "Keep the old plan".
+- A task that an AI is working on, or that is in your own chat, cannot be changed at that moment. If you ask for a new plan
+  during a run, the requests on their way are finished first.
+- The page keeps every plan with what you asked for, under "How this plan came about".
+
+The commands are `add`, `change`, `remove`, `replan` and `keep-plan`. `status` shows the ids of the tasks:
+
+```sh
+python3 -m relaymind --repo /path/to/project add 1 "Write the README" --done-when "It explains the setup" --after 3
+python3 -m relaymind --repo /path/to/project change 4 --after 2 3
+python3 -m relaymind --repo /path/to/project replan 1 "Leave out the coupons for now"
+```
 
 ## Workers that write code
 

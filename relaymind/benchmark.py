@@ -176,5 +176,5 @@ def record(app):
         """SELECT provider, count(*) AS changes, sum(attempts.status NOT IN ('INVALID_CHANGE', 'CHECK_FAILED')) AS passed,
                   sum(attempts.status='COMMITTED') AS accepted
            FROM attempts JOIN checks ON checks.attempt=attempts.id JOIN tasks ON tasks.id=attempts.task
-           WHERE kind='work' GROUP BY provider""")
+           WHERE kind IN ('work', 'removed') GROUP BY provider""")
     return {row["provider"]: {name: row[name] for name in ("changes", "passed", "accepted")} for row in rows}
