@@ -759,7 +759,10 @@ class Controller:
         # A model tends to miss its own mistakes, also when another provider runs it.
         author = model_name(candidate["provider"].split("/", 2)[2])
         barred = {route.key for route in self.router.routes if model_name(route.model) == author}
-        answer = self.dispatch(task, self._code_request(task, project, "review", context), excluded, barred)
+        # Whose review was unreadable, such as cut off, gets the next try only if no other can take it.
+        last = {row[0] for row in self.db.execute(
+            "SELECT provider FROM attempts WHERE task=? AND status='INVALID_REVIEW'", (task["id"],))}
+        answer = self.dispatch(task, self._code_request(task, project, "review", context), excluded, barred, last)
         if not answer:
             return False
         route, attempt, output = answer

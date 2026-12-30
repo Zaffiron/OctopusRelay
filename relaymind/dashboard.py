@@ -120,14 +120,15 @@ def provider_list(app):
     result = []
     for route in app.router.routes:
         state = app.db.execute("SELECT * FROM provider_state WHERE route=?", (route.key,)).fetchone()
-        # The same rules that decide for a real request, asked with an empty one.
-        refusals = {name: policy_rejection(route, Request("", name), now) for name in CLASSIFICATIONS[:-1]}
+        # The same rules that decide for a real request, asked with an empty review, because every service may do those.
+        refusals = {name: policy_rejection(route, Request("", name, "review"), now) for name in CLASSIFICATIONS[:-1]}
         cooldown = state["cooldown_until"] if state else None
         result.append({
             "key": route.key, "provider": route.provider, "account": route.account, "model": route.model,
             "priority": route.priority, "context_bytes": route.context_bytes, "enabled": route.enabled,
+            "only_reviews": route.only_reviews,
             "accepts": [name for name, reason in refusals.items() if reason is None],
-            "refusal": refusals["public"],
+            "refusal": refusals["open"],
             "privacy": {name: getattr(route.review, name) for name in (
                 "reference", "no_sale", "no_training", "retention_days", "region")} if route.review else None,
             # JSON has no infinity. The simulated routes never expire.

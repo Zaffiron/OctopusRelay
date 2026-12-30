@@ -210,6 +210,11 @@ class GroqAdapter(ChatAdapter):
     url = "https://api.groq.com/openai/v1/chat/completions"
     invalid_answer = (400, "json_validate_failed")
 
+    def _options(self):
+        # Without being told to think, Qwen approved every planted fault. More than a little does not fit
+        # into the 1,000 tokens a minute that it may answer on the free plan. The GPT models think by themselves.
+        return {"reasoning_effort": "low", "reasoning_format": "hidden"} if self._model.startswith("qwen/") else {}
+
 
 def require_zero_cost(payload):
     """Quarantine unexpected, unparseable or missing cost evidence."""
@@ -222,6 +227,13 @@ def require_zero_cost(payload):
         except InvalidOperation:
             pass
     raise RouteSafetyError()
+
+
+def require_same_model(payload, model):
+    """For a service that does not document under which name it reports a model: only the model itself has to match."""
+    name = payload.get("model")
+    if not isinstance(name, str) or model_name(name) != model_name(model):
+        raise RouteSafetyError()
 
 
 class OpenRouterAdapter(ChatAdapter):
@@ -282,13 +294,27 @@ class VaayaAdapter(ChatAdapter):
     unnamed_wait = 600  # Its daily limit says when it ends only in a sentence for people.
 
     def _check_response(self, payload, headers):
-        # It does not document under which name it reports a free model, so only the model itself has to match.
-        name = payload.get("model")
-        if not isinstance(name, str) or model_name(name) != model_name(self._model):
-            raise RouteSafetyError()
+        require_same_model(payload, self._model)
         # An account can be set to go on with bought credit under the same model name. Only free answers have this header.
         if not headers.get("x-vaaya-free-tokens-left"):
             raise RouteSafetyError()
+
+
+class GeminiAdapter(ChatAdapter):
+    url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 600  # Its documentation promises no time with a refusal, and the daily limit is small.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 600)  # Its models think before each answer.
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+
+
+class ZaiAdapter(ChatAdapter):
+    url = "https://api.z.ai/api/paas/v4/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 60  # Its documentation names no time for a refusal, and no number for the limit of its free models.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 900)  # Its models think before each answer.
 
 
 class LocalAdapter(ChatAdapter):

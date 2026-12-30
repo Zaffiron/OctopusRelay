@@ -172,6 +172,13 @@ python3 -m relaymind --repo /path/to/project run 1 --provider-config routes.json
 classification covers them as well as the goal. It defaults to private, which only
 routes with a matching review accept. Use `public` only for code that may be public.
 
+There are two public levels:
+
+- `public` uses only services that promise not to sell data. They may train on it.
+- `open` also uses services that make no such promise, such as Z.ai. Use it for code that anyone may have, sell or train on.
+
+A service without the promise gets `open` projects and nothing else. Its review says `"no_sale": false` and `"approved_classification": "open"`.
+
 For each task the controller:
 
 1. Runs a trivial command in the [sandbox](#sandboxed-checks), so that no request
@@ -398,8 +405,8 @@ downstream provider or endpoint slug. The operator verifies availability,
 provider-enforced free-only billing, quotas, allowed automation and applicable
 privacy terms, and records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
-bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY` and `VAAYA_API_KEY`, scoped to
-`api.groq.com`, `openrouter.ai`, `router.requesty.ai` and `vaaya.ai` respectively.
+bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY`, `GEMINI_API_KEY` and `ZAI_API_KEY`, scoped to
+`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `generativelanguage.googleapis.com` and `api.z.ai` respectively.
 
 The following example deliberately uses placeholders and expired reviews.
 Replace them only after verifying the actual route. To configure Groq, use
@@ -438,6 +445,14 @@ Replace them only after verifying the actual route. To configure Groq, use
 - Groq has no request-level zero-price setting. The API key must belong to the
   reviewed organization with provider-enforced free-only access. Remove the
   route if that organization's billing changes. Compound models are excluded.
+- `qwen/qwen3.8-27b` is free on Groq with the same key, and of another maker than the GPT models. Groq's free plan lets it write only
+  1,000 tokens a minute (seen in its refusals on 2026-12-30, and not on its page of limits), so it may answer with at most that much. That is too little for
+  most changes and enough for a review. So give it `"only_reviews": true` and `completion` 1000. The page does both by itself.
+  Relay tells it to think a little. Tried live with the 6 review exercises: 5 right, and 1 answer contradicted itself, which counts as
+  unreadable and is asked again. With `json_object` it was 4, and 2 answers were not valid JSON. Without thinking it approved all 3 planted faults.
+  As a writer, without thinking, it solved 3 of 6. It manages about one review a minute and 100 requests a day. Groq calls it a preview, so it can disappear.
+- `"only_reviews": true` keeps any route for reviews: it never plans or writes. On the page this is "What may it do?" under
+  More settings. A project then still needs another model that writes. A model whose review was unreadable gets the next try only if no other can take it.
 - OpenRouter requires an exact `:free` model, one reviewed downstream slug,
   zero price caps, collection denied and zero data retention. Verify that the
   reviewed account has paid add-ons disabled. An unexpected model or cost
@@ -452,6 +467,18 @@ Replace them only after verifying the actual route. To configure Groq, use
   requests a minute for all models together, no sale of data and no training. DeepInfra runs the models and does not keep
   requests. Vaaya keeps the first 200 characters of your text without contact details and keys. It promises no uptime.
   Buy no credit there and leave "Keep going on credit" off. An answer that does not say how many free tokens are left parks the route.
+- [Google Gemini](https://aistudio.google.com/docs/pricing) needs a Google account and no billing. Accepted are only the text models that its price list
+  calls free of charge, such as `gemini-helium`, `gemini-4-hydrogen` and `gemini-3.5-flash-lite`. Terms read on 2026-12-30:
+  [Google does not sell personal information](https://policies.google.com/privacy). It [uses free requests to improve its products, and people may read
+  them](https://aistudio.google.com/docs/terms), except in the European Economic Area, Switzerland and the United Kingdom. So approve it for public projects
+  only. You have to be 18, and use it as a developer and not as a consumer. Never link billing to its project: from then on, requests
+  cost money, and Google reports no cost that Relay could check. Google shows your limits only [in your account](https://aistudio.google.com/rate-limit), and they
+  can be as low as 20 requests a day for one model. Each model has its own, so you can add several. When it refuses, Relay asks again after 10 minutes unless told
+  a time. Some projects must first be verified with a phone. Until then Google refuses the key. It was not tried live, because no key exists.
+- [Z.ai](https://docs.z.ai/guides/overview/pricing) is for `open` projects only. Accepted are `glm-4.7-flash` and `glm-4.5-flash`, the text models that
+  its price list calls free. Terms read on 2026-12-30: it does not train on API requests, except to prevent abuse, keep the service safe or handle
+  feedback. It does not promise not to sell data. It publishes no limits for the free models and reports no cost, so put no credit
+  on the account. Relay asks again after a minute when it refuses without a time. It was not tried live, because no key exists.
 - Requesty was tried live on 2026-12-30: answers take about half a minute, long ones several, and report a cost of 0. A free account
   gets one answer at a time, also from two projects together, and a request goes on after the caller has hung up. Relay therefore
   waits up to 15 minutes for an answer, and 30 seconds when the account is busy. Vaaya accepted a key, but opens its free models
