@@ -3,6 +3,7 @@ import threading
 import time
 import unittest
 from collections import Counter
+from dataclasses import replace
 from unittest.mock import patch
 
 from relaymind import benchmark, sandbox
@@ -244,6 +245,39 @@ class ComparisonTests(CodingCase):
                 newer = benchmark.start(app)
                 self.assertEqual((app.project(pid)["paused"], benchmark.latest(app)["id"]), (1, newer))
         self.assertEqual(len(solver.requests), 3)
+
+    def test_an_update_in_the_middle_does_not_mix_revisions(self):
+        """Every route gets the exercises and hidden tests from the start of the comparison, and only those."""
+        solver = Solver()
+        two = {name: EXERCISES[name] for name in ("pages", "ranges")}
+        later = {"pages": replace(two["pages"], task="Another task", hidden="raise SystemExit(1)"),
+                 "ranges": replace(two["ranges"], title="Another title", hidden="raise SystemExit(1)")}
+        with self.app(self.route("one", solver), self.route("two", solver)) as app:
+            with patch.object(benchmark, "EXERCISES", two):
+                pid = benchmark.start(app)
+                app.run(pid, single_step=True)
+                before = benchmark.latest(app)
+            for update in (later, {}):
+                with patch.object(benchmark, "EXERCISES", update):
+                    app.run(pid)
+                    after = benchmark.latest(app)
+                self.assertEqual([row["code"] for row in after["routes"]], [{"solved": 2, "done": 2, "all": 2}] * 2)
+                self.assertEqual([item["title"] for item in after["routes"][1]["exercises"]], [item.title for item in two.values()])
+                self.assertEqual(after["revision"], before["revision"])
+            self.assertEqual(Counter(request.objective for request in solver.requests), {item.task: 2 for item in two.values()})
+            with patch.object(benchmark, "EXERCISES", later):
+                benchmark.start(app)
+                self.assertNotEqual(benchmark.latest(app)["revision"], before["revision"])
+
+    def test_a_comparison_from_before_exercises_were_kept(self):
+        with self.app(self.route("one", Solver())) as app:
+            pid = benchmark.start(app)
+            app.db.execute("UPDATE tasks SET acceptance=json_object('exercise', json_extract(acceptance, '$.exercise.name'), "
+                           "'route', json_extract(acceptance, '$.route'))")
+            self.assertIsNone(benchmark.latest(app)["revision"])
+            self.assertEqual(benchmark.latest(app)["routes"][0]["code"]["all"], 6)
+            with self.assertRaisesRegex(ValueError, "Compare again"):
+                app.run(pid)
 
     def test_nothing_to_compare(self):
         with self.app(self.route("off", Solver(), enabled=False)) as app, self.assertRaisesRegex(ValueError, "No AI service"):

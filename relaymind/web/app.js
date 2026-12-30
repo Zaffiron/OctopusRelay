@@ -242,7 +242,8 @@ function projectPage(project) {
           title: "Put the result into your files?", fields: [], button: "Put into my files",
           text: `${finished ? "" : "Not all tasks are done yet. "}This merges the accepted work into the current branch of the folder. Passing tests do not prove that it is right, so read it first.`,
           send: () => api(inFolder(`projects/${project.id}/merge`), {}) }) }, "Put into my files")),
-      el("small", {}, "With Git: ", el("code", {}, `git merge ${project.ref}`))),
+      el("small", {}, "With Git: ", el("code", {}, `git merge ${project.ref}`),
+        " (unlike the button, this replaces ignored files of the same name without asking)")),
     el("section", {}, el("h2", {}, "What happened"), el("ol", { className: "rows log", tabIndex: 0, dataset: { key: "log" } },
       project.events.map(event => eventRow(event, numbers)))),
   ];
@@ -352,6 +353,8 @@ function comparePage(providers, comparison, record) {
     el("p", { className: "quiet" }, "Every model gets the same exercises, and the answers are checked on this computer. "
       + "There are only a few, so a difference of one or two says little."),
     status && el("p", { role: "status" }, status),
+    comparison && (comparison.revision ? el("p", { className: "quiet" }, `Version of the exercises: ${comparison.revision}. Only results with the same version can be compared.`)
+      : el("p", { className: "note" }, "An older version of Octopus Relay made this comparison, and did not keep its exercises. Its results may come from different versions of them. Compare again for a fair result.")),
     comparison?.error && el("p", { className: "note bad", role: "alert" }, `The comparison stopped. ${comparison.error}`),
     routes.length + others.length > 0 && table,
     routes.length > 0 && el("details", { dataset: { key: "exercises" } }, el("summary", {}, "Show each exercise"),

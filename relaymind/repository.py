@@ -123,6 +123,27 @@ class Repository:
             contents[path] = content
         return contents, conflicts
 
+    def combine(self, mine, theirs):
+        """Return a commit that holds both, or None if they conflict. The person's own folder is not touched.
+
+        By default git merge replaces ignored files without a word, and it obeys --no-overwrite-ignore only
+        when it fast-forwards. So the merge happens in an empty folder, and the result is a fast-forward.
+        """
+        with TemporaryDirectory() as tmp:
+            folder = str(Path(tmp) / "merge")
+            self.git("worktree", "add", "-q", "--detach", "--no-checkout", folder, mine)
+            try:
+                self.git("-C", folder, "read-tree", mine)
+                try:
+                    self.git("-C", folder, "merge", "--ff", "-q", "-m", "Merge the accepted work of RelayMind", theirs)
+                except subprocess.CalledProcessError:
+                    if self.git("-C", folder, "ls-files", "--unmerged"):
+                        return None
+                    raise
+                return self.git("-C", folder, "rev-parse", "HEAD")
+            finally:
+                self.git("worktree", "remove", "--force", folder)
+
     def _merge_file(self, mine, base, theirs):
         with TemporaryDirectory() as tmp:
             paths = [Path(tmp, name) for name in ("mine", "base", "theirs")]
