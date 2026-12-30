@@ -116,16 +116,23 @@ def parse_proposal(output, version):
 
 
 def as_one_task(proposal, goal):
-    """Join the steps of a plan if the goal calls itself small and one task can hold them. Else return the plan as it is.
+    """Join the steps of a plan if the goal calls itself small. Else return the plan as it is.
 
     Models cut a tiny game into five layers, also when the rules say one to three tasks. Then the first steps make
     parts that cannot be tried yet, and the numbers of a game are spread over answers that do not see each other.
+    If the steps are too long for one task, the goal itself is the task. A plan that needs so many words for something
+    small is mostly about files and classes, and whoever writes the code sees what the goal means anyway.
     """
     tasks = proposal["tasks"]
     objective = "Do all of this as one change: " + " ".join(f"({n}) {t['objective']}" for n, t in enumerate(tasks, 1))
     acceptance = " ".join(f"({n}) {t['acceptance']}" for n, t in enumerate(tasks, 1))
-    if len(tasks) < 2 or not SMALL.search(goal) or len(objective.encode()) > 2 * MAX_OBJECTIVE_BYTES or not _note(acceptance):
+    if len(tasks) < 2 or not SMALL.search(goal):
         return proposal
+    if len(objective.encode()) > 2 * MAX_OBJECTIVE_BYTES or not _note(acceptance):
+        objective = "Do all of this as one change, with tests, in as few files as make sense: " + " ".join(goal.split())
+        acceptance = "Everything that the goal asks for works when a person starts and uses it."
+        if len(objective.encode()) > 2 * MAX_OBJECTIVE_BYTES:
+            return proposal
     return {**proposal, "tasks": [{"objective": objective, "acceptance": acceptance, "depends_on": [], "independent_of": []}],
             "rationale": f"Relay joined {len(tasks)} steps into one, because the goal is small. {proposal['rationale']}"}
 

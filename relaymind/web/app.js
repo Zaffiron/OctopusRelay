@@ -235,7 +235,8 @@ function tryStory(tried) {
   const { games } = tried;
   return el("details", { dataset: { key: "tried" } }, el("summary", {}, "How it was tried out"),
     games && el("p", {}, `Relay played it ${games.played} times with random entries: ${games.won} won, ${games.lost} lost, ${games.broke} broke. `
-      + `A player who does not think won ${games.thoughtless_won} of ${games.thoughtless}.`),
+      + `A player who does not think won ${games.thoughtless_won} of ${games.thoughtless}.`
+      + (games.careful ? ` A player who reads what is shown and reacts to it won ${games.careful_won} of ${games.careful}.` : "")),
     tried.runs.map((run, index) => [el("h3", {}, index === 1 ? "The same once more" : USERS[run.user]),
       el("p", { className: "quiet" }, `${run.command}${run.input && index !== 1 ? `, entered: ${run.input.trimEnd().split("\n").map(line => line || "nothing").join(", ")}` : ""}`),
       el("pre", {}, run.output || "It showed nothing.")]));
@@ -692,6 +693,9 @@ function newProject() {
 const LOOSE_FORMAT = /gpt-oss-120b/;
 // These name JSON answers for their free models, and do not say that they enforce the exact form for them.
 const LOOSE_SERVICES = ["requesty", "vaaya"];
+/** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
+const ROOM = { tokens: 150000, context: 12000, prompt: 3500, completion: 6000 };
+const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 } };
 const DAY = 86400, REVIEW_DAYS = 90;
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -730,32 +734,33 @@ function editService(entry, replaces) {
     { name: "subprocessors", label: "Which other companies handle it?", value: privacy.subprocessors, required: true, show: personal },
     { name: "deletion", label: "How is it deleted?", value: privacy.deletion, required: true, show: personal },
     { name: "priority", label: "Priority", type: "number", value: old.priority ?? 10, required: true, advanced: true,
-      help: "Higher numbers are used first. Give the stronger model a lower one, so that it usually reviews." },
+      help: "Higher numbers are used first. Give the stronger model a lower one, so that it usually reviews. The model on Requesty is weak at long code, so give it 5." },
     { name: "account", label: "Name of the account", value: old.account ?? "main", required: true, advanced: true,
       help: "Any short name without spaces. Use the same one for every model of a service." },
     { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit ?? 20, required: true, advanced: true, show: cloud },
-    { name: "tokens", label: "Tokens per day", type: "number", min: 1, value: quotas.tokens?.limit ?? 150000, required: true, advanced: true, show: cloud,
-      help: "Stay below the limits that your account shows." },
+    { name: "tokens", label: "Tokens per day", type: "number", min: 1, value: quotas.tokens?.limit, advanced: true, show: cloud,
+      help: "Stay below the limits that your account shows. Leave this and the next numbers empty to use what fits the service." },
     { name: "format", label: "Form of its answers", type: "select", value: isNew ? "" : old.plan_format ?? "json_object", advanced: true,
       options: [...(isNew ? [["", "Choose for me"]] : []), ["json_schema", "Enforced by the service"], ["json_object", "Only asked for"]],
       help: "If many answers are not in the required format, try the other one." },
-    { name: "context", label: "Most text per request, in bytes", type: "number", min: 1000, value: old.context_bytes ?? 12000, required: true, advanced: true },
-    { name: "prompt", label: "Most tokens for that text", type: "number", min: 1, value: token_limits.prompt ?? 3500, required: true, advanced: true },
-    { name: "completion", label: "Most tokens per answer", type: "number", min: 1, value: token_limits.completion ?? 6000, required: true, advanced: true },
+    { name: "context", label: "Most text per request, in bytes", type: "number", min: 1000, value: old.context_bytes, advanced: true },
+    { name: "prompt", label: "Most tokens for that text", type: "number", min: 1, value: token_limits.prompt, advanced: true },
+    { name: "completion", label: "Most tokens per answer", type: "number", min: 1, value: token_limits.completion, advanced: true },
   ], send: v => {
     const renewed = v.provider === "local" ? v.stays : v.free && v.terms, until = Math.floor(Date.now() / 1000) + REVIEW_DAYS * DAY;
     if (!isNew && !renewed && v.provider !== old.provider) throw new Error("Confirm the terms of the new service");
     const review = (part, text) => renewed ? { reference: text, valid_until: until }
       : { reference: old[part].reference, valid_until: old[part].valid_until };
+    const room = name => v[name] || (ROOMS[v.provider] ?? ROOM)[name];  // An empty number is NaN.
     const window = (name, seconds) => quotas[name]?.window_seconds ?? seconds;
     return api("services", { replaces, key: v.key || undefined, entry: {
       provider: v.provider, account: v.account, model: v.model.trim(), priority: v.priority,
       ...(v.provider === "openrouter" ? { endpoint: v.endpoint.trim() } : {}), ...(v.provider === "local" ? { port: v.port } : {}),
       enabled: old.enabled ?? true, plan_format: v.format || (LOOSE_FORMAT.test(v.model) || LOOSE_SERVICES.includes(v.provider) ? "json_object" : "json_schema"),
-      context_bytes: v.context, token_limits: { prompt: v.prompt, completion: v.completion },
+      context_bytes: room("context"), token_limits: { prompt: room("prompt"), completion: room("completion") },
       // Nobody limits a model on this computer. The router wants a number of requests all the same.
       quotas: !cloud(v) ? (old.provider === "local" && old.quotas) || { requests: { limit: 1000, window_seconds: 60 } }
-        : { requests: { limit: v.requests, window_seconds: window("requests", 60) }, tokens: { limit: v.tokens, window_seconds: window("tokens", DAY) } },
+        : { requests: { limit: v.requests, window_seconds: window("requests", 60) }, tokens: { limit: room("tokens"), window_seconds: window("tokens", DAY) } },
       pricing: { ...review("pricing", cloud(v) ? `Free plan confirmed by the owner on ${today()}` : "Runs on this computer"), provider_enforced_free_only: true },
       privacy: { no_sale: true, automation_allowed: true,
         ...review("privacy", cloud(v) ? `Terms read by the owner on ${today()}` : "Runs on this computer"),

@@ -278,7 +278,7 @@ class CloudAdapterTests(unittest.TestCase):
     def test_a_daily_limit_without_a_time_does_not_stop_requesty_or_vaaya_for_good(self):
         for provider in ("requesty", "vaaya"):
             route, = self.routes(route_review(provider))
-            for wait, expected in ((None, 600), ("60", 60)):
+            for wait, expected in ((None, 120 if provider == "requesty" else 600), ("60", 60)):
                 headers = Message()
                 if wait:
                     headers["Retry-After"] = wait
@@ -289,6 +289,29 @@ class CloudAdapterTests(unittest.TestCase):
                 self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, expected))
         groq, = self.routes(self.groq)
         self.assertIsNone(groq.adapter._retry_delay(Message(), 100))
+
+    def test_json_in_a_markdown_block_is_unwrapped(self):
+        route, = self.routes(route_review("requesty"))
+        plain = '{"changes": [], "text": "```json\\n{}\\n```"}'
+        for content, expected in ((f"```json\n{plain}\n```", plain), (f"\n```\n{plain}```\n", plain), (plain, plain),
+                                  (f"```json\n{plain}", f"```json\n{plain}"), ("```json\nno\n```", "```json\nno\n```")):
+            with patch("urllib.request.OpenerDirector.open", return_value=self.complete(route.model, content=content)):
+                self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", "code")).output.decode(), expected)
+
+    def test_requesty_gets_time_to_think(self):
+        route, = self.routes(route_review("requesty"))
+        answer = self.complete(route.model)
+        with patch("urllib.request.OpenerDirector.open", return_value=answer) as send:
+            route.adapter.invoke(route.model, Request("task", "public", "work"))
+        self.assertEqual(send.call_args.kwargs["timeout"], 900)
+
+    def test_requesty_is_asked_again_soon_if_it_is_only_busy(self):
+        route, = self.routes(route_review("requesty"))
+        body = b'{"error":{"origin":"router","message":"Your organization reached its limit of concurrent requests."}}'  # Seen live.
+        error = HTTPError(route.adapter.url, 429, "", Message(), io.BytesIO(body))
+        with patch("urllib.request.OpenerDirector.open", side_effect=error), self.assertRaises(ProviderError) as caught:
+            route.adapter.invoke(route.model, Request("task", "public", "code"))
+        self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, 30))
 
     def test_two_groq_models_but_one_openrouter_model(self):
         self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)

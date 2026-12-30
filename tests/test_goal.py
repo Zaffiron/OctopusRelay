@@ -184,6 +184,16 @@ class GoalTests(CodingCase):
     def work(self, app):
         return self.rows(app, "SELECT objective, state FROM tasks WHERE kind='work' ORDER BY id")
 
+    def test_only_a_goal_with_fights_gets_the_recipe(self):
+        for words, listed, recipe in (("a game with a boss", {}, True), ("a quiz", {"is_contest": True, "failure": "It ends"}, False), ("a tool", {}, False)):
+            with self.subTest(words), self.models(*[{**FULL, "results": [{**PLAYED, "number": n} for n in (1, 2, 3)][:3 if recipe or listed else 2]}]) as app:
+                self.writer.wanted = {**LISTED, **listed}
+                pid = app.plan(words, [], policy="zero-cost", supervise=True, coding=Coding(["true"], review=True))
+                app.run(pid)
+                for kind in ("plan", "code"):
+                    context = self.writer.asked(kind)[0].context
+                    self.assertEqual((goal.FIGHT_RECIPE in context, goal.CONTEST_RULE in context), (recipe, bool(recipe or listed)))
+
     def test_a_result_that_does_everything_is_finished(self):
         for single_step in (False, True):
             with self.subTest(single_step=single_step), self.models(FULL) as app:

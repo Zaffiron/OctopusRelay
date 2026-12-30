@@ -77,10 +77,28 @@ In the end it is started and played many times: with random entries, with the sa
   gains and costs, it shows what is needed to choose, and nothing important happens by itself.
 - No single choice may be the best one all the time. A simple way: before every turn the game shows what the opponent will do
   next, drawn at random, and each choice is good against some of these moves and bad against others.
+- Every game ends, also if the player only waits, defends or heals: what threatens them grows, or the turns are limited.
 - What a good player needs cannot be skipped, or skipping it makes the end too hard.
 - A test finds out whether the numbers are right. It plays 200 games each with random choices, with one choice over and over
   (once for every choice), and with a simple strategy that reacts to what is shown. Only the last one wins more than half,
   and each of the others wins less than half."""
+# Found by playing 3,000 games for each strategy: random choices win 1 of 100, "attack" every turn at most 26, whatever is found,
+# and reacting right nearly all. Who takes a random choice in almost every second turn still wins about 78. Free models forget
+# most of what makes a fight worth playing, also when they are asked for it.
+FIGHT_RECIPE = """\
+If the goal has fights and says nothing else about them, build them like this. The numbers were tested, so keep them:
+- The player has 30 life. There is one enemy in each room, with 12, 16 and 30 life. The last one is the boss, in the last room.
+- Before each turn the game draws the enemy's next move and says which one it is. Then it asks for attack, block or heal:
+  - "swings": attack deals 4 and costs 6 life. block deals 3 and costs 2. heal gives 4 and costs 6.
+  - "raises its shield": attack deals 0 and costs 3. block deals 0 and costs 2. heal gives 5 and costs 0.
+  - "winds up": attack deals 8 and costs 3. block deals 0 and costs 5. heal gives 4 and costs 9.
+- Damage first. An enemy that falls does nothing more. Then healing, up to 30, and then what it costs.
+- Each enemy prefers one of the three moves, three times as likely as each other one. Its name and look hint at which.
+- After a won fight the player finds two of these at random and takes one: 8 life, attack deals 1 more, block costs 1 less.
+- Two doors lead on, and what is heard behind each hints at the enemy there. The boss is behind the last one.
+- The game shows the life of both, a small map of the rooms, and at the start what the three choices do.
+- The function that asks for a choice gets the announced move, so that a test can play with a strategy that reacts to it.
+Names, places and texts are yours, and are drawn from longer lists."""
 VARIETY = "Starting it twice gives two different things to deal with, and not only other numbers: "
 
 GOAL_MESSAGE = """\
@@ -169,8 +187,7 @@ def parse_check(output, requirements, games=None):
     results = [{"requirement": requirements[item["number"] - 1], "evidence": item["evidence"][:STORED_CHARACTERS], "met": item["met"]}
                for item in sorted(found["results"], key=lambda item: item["number"])]
     if games:
-        counted = f"Of {games['played']} games with random entries, {games['won']} were won and {games['lost']} lost. " \
-                  f"A player who does not think won {games['thoughtless_won']} of {games['thoughtless']}."
+        counted = tryout.in_words(games)
         for item in results:
             if item["requirement"].startswith(FAILURE):
                 easy = tryout.too_easy(games)
@@ -302,7 +319,10 @@ def as_rule(db, pid, *, planner=False):
         "See to it that the \"acceptance\" of some task covers each of these:" if planner
         else "Do for real what belongs to your task, and make the rest possible:")
     rules = [rule + "\n" + "\n".join(f"- {item}" for item in found), *decisions(db, pid)[0]]
-    return rules + [CONTEST_RULE] if any(item.startswith(FAILURE) for item in found) else rules
+    if any(item.startswith(FAILURE) for item in found):
+        asked = db.execute("SELECT goal FROM projects WHERE id=?", (pid,)).fetchone()["goal"]
+        rules += [CONTEST_RULE] + [FIGHT_RECIPE] * bool(FIGHT.search(asked))
+    return rules
 
 
 def _last(db, pid):
