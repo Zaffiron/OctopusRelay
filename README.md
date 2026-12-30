@@ -350,7 +350,8 @@ access of one at once. **Turn it off** closes the way for all. An approved phone
 projects, merge results and change AI services. It cannot approve other devices or stop Octopus Relay.
 
 Octopus Relay itself still listens on the computer only, and refuses requests that come through Tailscale's Funnel, which
-would open it to the internet. It sets one rule in Tailscale, which `tailscale serve status` shows, and never replaces another.
+would open it to the internet. It sets one rule in Tailscale, which `tailscale serve status` shows. Before it replaces
+or removes that rule, it asks Tailscale whether it is still its own. A rule that you changed, and any other rule, stays.
 The phone cannot wake the computer or start Octopus Relay.
 
 ## Use the AI of your coder

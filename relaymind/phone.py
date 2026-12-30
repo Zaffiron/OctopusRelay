@@ -56,14 +56,40 @@ def _read(*arguments):
     return found if isinstance(found, dict) else {}
 
 
+def _own_name(status=None):
+    status = status or _read("status", "--json", "--peers=false")
+    name = str((status.get("Self") or {}).get("DNSName") or "").rstrip(".").lower()
+    if status.get("BackendState") != "Running" or not name:
+        raise ValueError("Tailscale is not connected. Open it on this computer and sign in")
+    return name
+
+
 def _full_name():
     status = _read("status", "--json", "--peers=false")
-    if status.get("BackendState") != "Running":
-        raise ValueError("Tailscale is not connected. Open it on this computer and sign in")
-    name = str((status.get("Self") or {}).get("DNSName") or "").rstrip(".").lower()
-    if not name or not (status.get("CurrentTailnet") or {}).get("MagicDNSEnabled"):
+    name = _own_name(status)
+    if not (status.get("CurrentTailnet") or {}).get("MagicDNSEnabled"):
         raise ValueError("Turn on MagicDNS in the DNS settings of Tailscale, so that your phone finds this computer")
     return name
+
+
+def _target(port):
+    return f"http://localhost:{port}"
+
+
+def _rule(name, ports):
+    """Ask Tailscale who uses the port now: "ours" for a rule to one of these dashboard ports, "other" or "free".
+
+    The person or another program can change the rules at any time, so what was saved proves nothing by itself.
+    """
+    served, port = _read("serve", "status", "--json"), str(PORT)
+    if any(port in (part.get("TCP") or {}) for part in (served.get("Foreground") or {}).values()):
+        return "other"
+    kind = (served.get("TCP") or {}).get(port)
+    if kind is None:
+        return "free"
+    rules = ((served.get("Web") or {}).get(f"{name}:{port}") or {}).get("Handlers") or {}
+    # Compared as a whole: a rule with any other setting was changed by someone.
+    return "ours" if kind == {"HTTP": True} and rules.get("/") in [{"Proxy": _target(port)} for port in ports] else "other"
 
 
 def _hash(key):
@@ -89,29 +115,55 @@ class Phone:
         name = self.name
         return [f"{name.split('.')[0]}:{PORT}", f"{name}:{PORT}"] if name else []
 
+    def _record(self):
+        """What was wanted last, and the dashboard ports that a rule of this app may point to."""
+        saved = self.settings.read("phone.json", {})
+        # The first version wrote a single "port", which counts only while it was on.
+        ports = saved.get("ports", [saved["port"]] if saved.get("on") and "port" in saved else [])
+        return {"on": saved.get("on") is True, "ports": ports}
+
     def turn_on(self, port):
         """Let Tailscale pass requests on to the dashboard at this port."""
         with self.lock:
-            name = _full_name()
-            before = self.settings.read("phone.json", {})
-            served = _read("serve", "status", "--json")
-            web = ((served.get("Web") or {}).get(f"{name}:{PORT}") or {}).get("Handlers") or {}
-            ours = f"http://localhost:{before.get('port')}"
-            if str(PORT) in (served.get("TCP") or {}) and {path: (rule or {}).get("Proxy") for path, rule in web.items()} != {"/": ours}:
+            name, before = _full_name(), self._record()
+            if _rule(name, before["ports"]) == "other":
                 raise ValueError(f"Tailscale already uses port {PORT} for something else. Look at: tailscale serve status")
-            # Written first: if this ends halfway, the next start still knows the rule as its own.
-            self.settings.write("phone.json", {"on": True, "port": port})
-            _tailscale("serve", "--bg", "--yes", f"--http={PORT}", f"http://localhost:{port}")
+            # Written first: if this ends halfway, the next start still knows either rule as its own.
+            self.settings.write("phone.json", {**before, "ports": [*before["ports"], port]})
+            problem = None
+            try:
+                _tailscale("serve", "--bg", "--yes", f"--http={PORT}", "--set-path=/", _target(port))
+            except ValueError as error:
+                problem = error
+            try:
+                active = _rule(name, [port]) == "ours"
+            except ValueError as error:
+                raise problem or error from None  # Nobody knows whether the rule is there, so both stay noted.
+            if not active:
+                self.settings.write("phone.json", before)
+                raise problem or ValueError("Tailscale did not keep the rule for your phone. Try again")
+            self.settings.write("phone.json", {"on": True, "ports": [port]})
             self.name = name
 
     def turn_off(self):
-        """Close the way in. The approved devices stay, for the next time."""
+        """Close the way in. The approved devices stay, for the next time, and so does every rule of someone else."""
         with self.lock:
             self.name = self.code = None
-            before = self.settings.read("phone.json", {})
-            if before.get("on"):
-                _tailscale("serve", "--yes", f"--http={PORT}", "off")
-                self.settings.write("phone.json", {**before, "on": False})
+            before = self._record()
+            self.settings.write("phone.json", {**before, "on": False})  # A restart must not open it again.
+            if not before["ports"]:
+                return
+            name = _own_name()
+            if _rule(name, before["ports"]) == "ours":
+                problem = None
+                try:
+                    # Without the path, Tailscale would remove everything on this port.
+                    _tailscale("serve", "--yes", f"--http={PORT}", "--set-path=/", "off")
+                except ValueError as error:
+                    problem = error
+                if _rule(name, before["ports"]) == "ours":
+                    raise problem or ValueError("Tailscale did not remove the rule for your phone. Try again")
+            self.settings.write("phone.json", {"on": False, "ports": []})
 
     def wanted(self):
         return self.settings.read("phone.json", {}).get("on") is True
