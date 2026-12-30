@@ -88,6 +88,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(judged(True, games(won=30, lost=0)), [(wanted[0], True), (wanted[1], False)])
         self.assertEqual(judged(False, games()), [(wanted[0], False), (wanted[1], True)])
         self.assertEqual(judged(True, games(won=0, lost=30, broke=1))[2:], [(goal.HARD_TO_WIN, False), (goal.STURDY, False)])
+        self.assertEqual(judged(True, games(won=0, lost=0, unclear="Victory"))[1:], [(wanted[1], True), (goal.CLEAR_END, False)])
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed, so trying results out is NOT tested")
@@ -154,6 +155,24 @@ else:
             self.assertEqual((count["played"], count["won"]), (3, 3))
             self.commit({"game.py": "print('Fight for victory!')\ninput('You won!')\n"})
             self.assertIsNone(tryout.carry_out(repo, repo.head("HEAD"), {**tryout.NOTHING, "runs": runs})["games"])
+
+    def test_a_small_success_is_no_win(self):
+        """"Victory" after each room says nothing about the whole game. The text that comes up once counts, if there is one."""
+        rooms = "for room in range(3):\n    if input('door 1 or 2> ') == '2':\n        print('Victory in this room!')\n"
+        runs = [{"user": "good", "command": COMMAND, "input": "", "repeat": True}, {"user": "thoughtless", "command": COMMAND, "input": "", "repeat": True}]
+        asked = {**tryout.NOTHING, "runs": runs, "words": ["2", "1"], "won": "Victory in this room", "reactions": [["door", "2"]]}
+        for end, unclear in (("", "Victory in this room"), ("if room == 2: print('You win!')\n", "")):
+            self.commit({"game.py": rooms + end})
+            repo = Repository(self.repo)
+            with patch.object(tryout, "GAMES", 6), patch.object(tryout, "CAREFUL_GAMES", 2):
+                found = tryout.carry_out(repo, repo.head("HEAD"), asked)
+            count = found["games"]
+            self.assertEqual((count["unclear"], count["won"], count["thoughtless_won"], count["careful"]), (unclear, 0 if unclear else 6, 0 if unclear else 5, 2))
+            self.assertFalse(tryout.too_hard(count))
+            self.assertEqual([run["input"] for run in found["runs"]], ["2\n1", "2\n1", "2"])  # The model gave no entries.
+            [text] = tryout.as_rule(found, 6000)
+            self.assertIn("door 1 or 2> [2]\nVictory in this room!", text)
+            self.assertEqual("Nobody could count the wins" in text, bool(unclear))
 
     def test_a_tool_reads_its_input_once(self):
         self.commit({"up.py": "import sys\nprint(sys.stdin.read().upper())\n"})

@@ -187,7 +187,9 @@ class ChatAdapter:
             choice = payload["choices"][0]
             if choice["finish_reason"] not in ("stop", "length"):
                 raise ValueError
-            content = choice["message"]["content"]
+            content = choice["message"].get("content")
+            if content is None and choice["finish_reason"] == "length" and structured:
+                content = ""  # It thought until the end. That is a useless answer and no fault of the connection.
             if not isinstance(content, str):
                 raise ValueError
             # Chat models usually drop the final newline. Every other byte must still match.
@@ -197,7 +199,7 @@ class ChatAdapter:
             elif not content.endswith("\n"):
                 content += "\n"
             output = content.encode()
-        except (KeyError, IndexError, TypeError, ValueError):
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             raise ProviderError(502) from None
         usage = payload.get("usage")
         tokens = usage.get("total_tokens") if isinstance(usage, dict) else None

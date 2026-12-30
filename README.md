@@ -83,7 +83,7 @@ yourself and spend no request on planning.
 The supervisor returns a JSON proposal with a plan version, tasks, dependencies,
 acceptance criteria, rationale and risks. The controller rejects a proposal with
 missing or extra fields, a wrong version, more than 20 tasks, an objective that
-is over 1024 bytes or not a single line, a credential pattern, or a dependency
+is over 4096 bytes or has control characters (line breaks become spaces), a credential pattern, or a dependency
 on anything but an earlier task. It then accepts the plan and its tasks in one
 transaction. A supervisor out of quota is replaced by the next eligible route,
 and so is one whose proposal is rejected. After three rejected proposals the
@@ -124,7 +124,8 @@ and where a second model has to approve each change:
 - A game or quiz is also played 30 times with random entries, for up to a minute. If players who do not think win
   most of the time, if nobody ever wins, or if an entry breaks the program, then it is not done. A third player reads what the
   game shows and reacts to it as an AI suggests, for 10 more games, so a game that only careful players win is not called too hard. Relay counts that itself, and no AI can overrule it.
-  This works only for programs that read typed lines, and if the AI names a text from the code that is shown only after a win.
+  This works only for programs that read typed lines, and if the AI names a text from the code that is shown only after a win. A text that comes up twice in one game,
+  such as "Victory!" after each room, does not count. If there is no better one, the game has to say clearly who won.
 - An AI that did not write the work, if there is one, then compares the result and what happened with the list, point by
   point. The page shows it all under "How it was tried out".
 - What you change, add, remove or ask for later counts more than the list and the first plan. The AI that compares gets it in
@@ -481,8 +482,8 @@ Replace them only after verifying the actual route. To configure Groq, use
   limits, for its longer instructions. Reasoning models spend part of the
   completion limit on thinking, so 2048 is a safer value for them than 128.
 - Workers that change code need more room than the text example above, such as
-  `context_bytes` 12000 with `prompt` 3500 and `completion` 6000. Reasoning alone
-  can take over 2,000 tokens, and an answer that is cut off counts as a wrong one. A request reserves
+  `context_bytes` 12000 with `prompt` 3500 and `completion` 10000. Reasoning alone
+  can take over 6,000 tokens (seen with `openai/gpt-oss-120b` on 2026-12-30), and an answer that is cut off counts as a wrong one. A request reserves
   about 1,500 tokens more for its instructions. If that exceeds a per-minute token
   quota, set the daily quota instead and let the provider's 429 pace the requests.
 - Groq may have several entries, one per model, because it counts each model's limits

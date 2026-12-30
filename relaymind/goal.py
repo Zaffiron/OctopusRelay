@@ -67,6 +67,8 @@ EASY = ("Players who did not think won most of the time. Give the player real ch
         "strong enough that those choices decide who wins. It must stay possible to win.")
 HARD_TO_WIN = "Whoever plays with some care can win."
 HARD = "Nobody won a single game, however it was played. Make the opponents weaker or the player stronger, but not so much that everybody wins."
+CLEAR_END = "At the end it is clear whether the player has won or lost the whole game."
+UNCLEAR = "Say \"You win\" only after the whole game is won, and \"You lose\" when it is lost. Use other words for smaller successes on the way."
 STURDY = "No entry breaks the program."
 BROKE = "Some entries break the program. It has to say what is possible, and go on."
 CONTEST_RULE = """\
@@ -77,6 +79,8 @@ In the end it is started and played many times: with random entries, with the sa
   gains and costs, it shows what is needed to choose, and nothing important happens by itself.
 - No single choice may be the best one all the time. A simple way: before every turn the game shows what the opponent will do
   next, drawn at random, and each choice is good against some of these moves and bad against others.
+- When the whole game is over, it says "You win" or "You lose", and says that at no other time.
+- Whatever it offers, such as two doors, it also asks for, and the answer changes what happens.
 - Every game ends, also if the player only waits, defends or heals: what threatens them grows, or the turns are limited.
 - What a good player needs cannot be skipped, or skipping it makes the end too hard.
 - A test finds out whether the numbers are right. It plays 200 games each with random choices, with one choice over and over
@@ -196,6 +200,8 @@ def parse_check(output, requirements, games=None):
                     item.update(met=not easy, evidence=f"{EASY} {counted}" if easy else counted)
         if tryout.too_hard(games):
             results.append({"requirement": HARD_TO_WIN, "met": False, "evidence": f"{HARD} {counted}"})
+        if games.get("unclear"):
+            results.append({"requirement": CLEAR_END, "met": False, "evidence": f"{UNCLEAR} {counted}"})
         if games["broke"]:
             results.append({"requirement": STURDY, "met": False, "evidence": f"{BROKE} The output ended with: {games['error'][-300:]}"})
     return {"summary": found["summary"][:STORED_CHARACTERS], "seen": found["seen"][:STORED_CHARACTERS], "requirements": results}

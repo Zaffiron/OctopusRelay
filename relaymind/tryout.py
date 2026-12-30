@@ -40,7 +40,7 @@ MAX_REACTIONS = 20
 CAREFUL_PLAYER = """
 import json, os, select, subprocess, sys, time
 ask = json.loads(sys.argv[1])
-count, end = {"careful": 0, "careful_won": 0}, time.monotonic() + ask["seconds"]
+count, end = {"careful": 0, "careful_won": 0, "game": ""}, time.monotonic() + ask["seconds"]
 for number in range(ask["games"]):
     if time.monotonic() > end:
         break
@@ -61,7 +61,7 @@ for number in range(ask["games"]):
             entry, other = ask["words"][other % len(ask["words"])], other + 1
         else:
             reacted = True
-        shown, new, silent = shown + new, "", 0
+        shown, new, silent = shown + new + "[" + entry + "]\\n", "", 0
         try:
             game.stdin.write((entry + "\\n").encode())
         except OSError:
@@ -69,6 +69,8 @@ for number in range(ask["games"]):
     game.kill()
     count["careful"] += reacted
     count["careful_won"] += reacted and ask["won"] in shown + new
+    if reacted and len(shown) > len(count["game"]):
+        count["game"] = (shown + new)[-6000:]
 print(json.dumps(count))
 """
 
@@ -167,12 +169,15 @@ def carry_out(repo, revision, plan, read_only=()):
     found, plan = [], _countable(plan, _source(repo, revision), start)
     for run in plan["runs"][:1] + plan["runs"]:  # The first one twice, to see what differs.
         run = {**run, "repeat": run["repeat"] or bool(plan["words"])}  # Models forget that a game goes on.
+        if plan["words"] and not run["input"].strip():  # Or they enter nothing at all.
+            run["input"] = {"thoughtless": plan["words"][0], "mistaken": f"\nnonsense\n{plan['words'][0]}"}.get(
+                run["user"], "\n".join(plan["words"]))
         outcome = start(run["command"], _typed(run), RUN_SECONDS)
         found.append({**run, "status": outcome.status, "exit_code": outcome.exit_code,
                       "output": _shorten(outcome.output.decode(errors="replace"), KEPT_CHARACTERS)})
-    games = _play(plan, start)
+    games, won = _play(plan, start)
     if games and plan["reactions"]:
-        games.update(_play_carefully(plan, start))
+        games.update(_play_carefully({**plan, "won": won}, start))
     for run in found if games else ():
         if run["user"] == "mistaken" and _broke(run["status"], run["output"]):
             games.update(broke=games["broke"] + 1, error=run["output"].strip()[-500:])
@@ -191,21 +196,21 @@ def _source(repo, revision):
 
 
 def _countable(plan, source, start):
-    """The plan with the entries and the text of a win that a model forgot or copied wrong, as far as they can be found.
+    """The plan with the entries that a model forgot, and with "signs": the texts that may say that the game is won, best first.
 
     A model that gives no entries for a game would else switch the count off, and nobody would notice that it is too easy.
     """
     words = [word for word in plan["words"] if word.strip().lower() not in LEAVE]
-    won = plan["won"] if plan["won"] in source else ""
+    signs = [plan["won"]] if plan["won"] and plan["won"] in source else []
     if not plan["runs"] or not (words or any(run["repeat"] for run in plan["runs"])):
-        return {**plan, "words": words, "won": won}
+        return {**plan, "words": words, "signs": signs}
     words = words or [line for run in plan["runs"] if run["user"] != "mistaken" for line in dict.fromkeys(run["input"].splitlines())
                       if line.strip() and line.strip().lower() not in LEAVE][:MAX_WORDS]
-    if not won and (found := WON.search(source)):
+    if others := [text for found in WON.findall(source) if (text := found.strip()) not in signs]:
         # A greeting such as "Fight for victory!" is there before anybody played.
         greeting = start(plan["runs"][0]["command"], "", GAME_SECONDS).output.decode(errors="replace")
-        won = "" if found[1].strip() in greeting else found[1].strip()
-    return {**plan, "words": words, "won": won}
+        signs += [text for text in dict.fromkeys(others) if text not in greeting]
+    return {**plan, "words": words, "signs": signs}
 
 
 def _play_carefully(plan, start):
@@ -215,40 +220,50 @@ def _play_carefully(plan, start):
     outcome = start(shlex.join(["python3", "-c", CAREFUL_PLAYER, json.dumps(ask)]), "", CAREFUL_SECONDS + 5)
     try:
         found = json.loads(outcome.output)
-        return {name: int(found[name]) for name in ("careful", "careful_won")}
+        return {**{name: int(found[name]) for name in ("careful", "careful_won")}, "game": str(found["game"])}
     except (ValueError, KeyError, TypeError):
         return {}
 
 
 def _play(plan, start):
-    """Play with random entries, and like a user who does not think. Return how the games ended, or None if nobody can tell."""
-    if not plan["runs"] or not plan["words"] or not plan["won"]:
-        return None
-    thoughtless = next((run for run in plan["runs"] if run["user"] == "thoughtless"), None)
-    count = {"played": 0, "won": 0, "lost": 0, "broke": 0, "thoughtless": 0, "thoughtless_won": 0, "careful": 0, "careful_won": 0,
-             "error": ""}
-    deadline = time.monotonic() + ALL_GAMES_SECONDS
+    """Play with random entries, and like a user who does not think. Return how the games ended, and the text of a win.
 
-    def end(command, entered):
+    A text that comes up twice in one game, such as "Victory!" after each room, does not say that the whole game is won. Then
+    the next one counts. If there is none, "unclear" is that text. Return (None, "") if nobody can tell anything.
+    """
+    if not plan["runs"] or not plan["words"] or not plan["signs"]:
+        return None, ""
+    thoughtless = next((run for run in plan["runs"] if run["user"] == "thoughtless"), None)
+    deadline, played = time.monotonic() + ALL_GAMES_SECONDS, []
+
+    def play(user, command, entered):
         outcome = start(command, entered, GAME_SECONDS)
-        text = outcome.output.decode(errors="replace")
-        if _broke(outcome.status, text):
-            count["error"] = text.strip()[-500:]
-            return "broke"
-        # A game that ends by itself without a win is lost. If the entries ran out or it went on for ever, nobody knows.
-        return "won" if plan["won"] in text else "lost" if outcome.status == "passed" else "open"
+        played.append((user, outcome.status, outcome.output.decode(errors="replace")))
 
     for _ in range(THOUGHTLESS_GAMES if thoughtless else 0):
-        count["thoughtless"] += 1
-        count["thoughtless_won"] += end(thoughtless["command"], _typed({**thoughtless, "repeat": True})) == "won"
+        play("thoughtless", thoughtless["command"], _typed({**thoughtless, "input": thoughtless["input"].strip() or plan["words"][0], "repeat": True}))
     for seed in range(GAMES):
         if time.monotonic() > deadline:
             break
-        ending = end(plan["runs"][0]["command"], "\n".join(random.Random(seed).choices(plan["words"], k=GAME_ENTRIES)) + "\n")
-        count["played"] += 1
-        if ending != "open":
-            count[ending] += 1
-    return count
+        play("random", plan["runs"][0]["command"], "\n".join(random.Random(seed).choices(plan["words"], k=GAME_ENTRIES)) + "\n")
+
+    won = next((sign for sign in plan["signs"] if all(text.count(sign) < 2 for _, _, text in played)), "")
+    count = {"played": 0, "won": 0, "lost": 0, "broke": 0, "thoughtless": 0, "thoughtless_won": 0, "careful": 0, "careful_won": 0,
+             "error": "", "unclear": "" if won else plan["signs"][0], "game": ""}
+    for user, status, text in played:
+        if _broke(status, text):
+            count["error"], ending = text.strip()[-500:], "broke"
+        else:
+            # A game that ends by itself without a win is lost. If the entries ran out or it went on for ever, nobody knows.
+            ending = "open" if not won else "won" if won in text else "lost" if status == "passed" else "open"
+        if user == "thoughtless":
+            count["thoughtless"] += 1
+            count["thoughtless_won"] += ending == "won"
+        else:
+            count["played"] += 1
+            if ending != "open":
+                count[ending] += 1
+    return count, won or plan["signs"][0]
 
 
 def too_easy(games):
@@ -265,6 +280,8 @@ def too_hard(games):
 
 def in_words(games):
     """The count as sentences, for a model and for the person."""
+    if games.get("unclear"):
+        return f"It was played {games['played']} times. Nobody could count the wins: \"{games['unclear']}\" came up more than once in one game."
     careful = f" A player who reads what is shown and reacts to it won {games['careful_won']} of {games['careful']}." if games.get("careful") else ""
     return f"Of {games['played']} games with random entries, {games['won']} were won and {games['lost']} lost. " \
            f"A player who does not think won {games['thoughtless_won']} of {games['thoughtless']}.{careful}"
@@ -280,9 +297,11 @@ def as_rule(found, characters):
     runs, games = found["runs"], found["games"]
     if not runs:
         return []
-    share, parts = characters // len(runs), [RULE]
+    share, parts = characters // (len(runs) + bool(games and games.get("game"))), [RULE]
     if games:
         parts.append(f"It was also played by a program. {in_words(games)} The program broke {games['broke']} times.")
+        if games.get("game"):
+            parts.append("=== A whole game of the player who reads what is shown, entries in [brackets] ===\n" + _shorten(games["game"], share))
     for number, run in enumerate(runs, 1):
         title = f"=== Run {number}, {USERS[run['user']]}: {run['command']} ===\n"
         if number == 2:
