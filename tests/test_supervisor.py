@@ -4,7 +4,7 @@ import signal
 import unittest
 
 from relaymind.providers import ProviderError, Result
-from relaymind.supervisor import (MAX_OBJECTIVE_BYTES, MAX_PROPOSAL_BYTES, MAX_TASKS, ProposalError,
+from relaymind.supervisor import (ACCEPTED_OBJECTIVE_BYTES, MAX_OBJECTIVE_BYTES, MAX_PROPOSAL_BYTES, MAX_TASKS, ProposalError,
                                   as_one_task, needs, parse_proposal)
 from tests import test_routing
 
@@ -45,6 +45,10 @@ class ProposalTests(unittest.TestCase):
     def test_accepts_a_valid_proposal(self):
         self.assertEqual(parse_proposal(json.dumps(proposal()).encode(), 1), proposal())
 
+    def test_a_long_objective_with_line_breaks_is_no_reason_to_refuse_a_plan(self):
+        [found] = parse_proposal(json.dumps(proposal(task(" a game:\n- a room\n" + "x" * MAX_OBJECTIVE_BYTES))).encode(), 1)["tasks"]
+        self.assertEqual(found["objective"], "a game: - a room " + "x" * MAX_OBJECTIVE_BYTES)
+
     def test_a_task_waits_for_all_earlier_ones_that_it_does_not_call_independent(self):
         self.assertEqual(needs(proposal(task("a"), task("b", 1), task("c"), task("d", 2, 3), task("e", 1, 2, needs=[2]))),
                          [[], [], [1, 2], [1], [2, 3, 4]])
@@ -73,7 +77,7 @@ class ProposalTests(unittest.TestCase):
             "proposal_invalid_task_count": [proposal(tasks=[]), proposal(tasks={}),
                                             proposal(*[task("x")] * (MAX_TASKS + 1))],
             "proposal_invalid_objective": [proposal(task(o)) for o in (
-                "", " one", "one\ntwo", 1, "x" * (MAX_OBJECTIVE_BYTES + 1), "\ud800")],
+                "", " \n", "one\0two", 1, "x" * (ACCEPTED_OBJECTIVE_BYTES + 1), "\ud800")],
             "proposal_contains_secret": [proposal(task("use api_key=example"))],
             # Itself, a later task, an unknown one, a duplicate, and a wrong type.
             "proposal_invalid_dependency": [

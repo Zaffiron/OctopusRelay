@@ -298,6 +298,18 @@ class CloudAdapterTests(unittest.TestCase):
             with patch("urllib.request.OpenerDirector.open", return_value=self.complete(route.model, content=content)):
                 self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", "code")).output.decode(), expected)
 
+    def test_an_answer_of_nothing_but_thinking_is_a_useless_answer(self):
+        route, = self.routes(route_review("requesty"))
+        for reason, kind, useless in (("length", "code", True), ("stop", "code", False), ("length", "work", False)):
+            answer = FakeResponse({"model": route.model, "choices": [{"finish_reason": reason, "message": {"reasoning_content": "Hm"}}],
+                                   "usage": {"total_tokens": 12, "cost": 0}})
+            with self.subTest(reason, kind=kind), patch("urllib.request.OpenerDirector.open", return_value=answer):
+                if useless:
+                    self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", kind)).output, b"")
+                else:
+                    with self.assertRaises(ProviderError):
+                        route.adapter.invoke(route.model, Request("task", "public", kind))
+
     def test_requesty_gets_time_to_think(self):
         route, = self.routes(route_review("requesty"))
         answer = self.complete(route.model)

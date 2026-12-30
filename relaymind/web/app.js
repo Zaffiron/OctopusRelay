@@ -234,7 +234,8 @@ function tryStory(tried) {
   if (!tried?.runs.length) return null;
   const { games } = tried;
   return el("details", { dataset: { key: "tried" } }, el("summary", {}, "How it was tried out"),
-    games && el("p", {}, `Relay played it ${games.played} times with random entries: ${games.won} won, ${games.lost} lost, ${games.broke} broke. `
+    games?.unclear && el("p", {}, `Relay played it ${games.played} times, but could not tell who won: "${games.unclear}" came up more than once in one game.`),
+    games && !games.unclear && el("p", {}, `Relay played it ${games.played} times with random entries: ${games.won} won, ${games.lost} lost, ${games.broke} broke. `
       + `A player who does not think won ${games.thoughtless_won} of ${games.thoughtless}.`
       + (games.careful ? ` A player who reads what is shown and reacts to it won ${games.careful_won} of ${games.careful}.` : "")),
     tried.runs.map((run, index) => [el("h3", {}, index === 1 ? "The same once more" : USERS[run.user]),
@@ -703,7 +704,7 @@ const LOOSE_SERVICES = ["requesty", "vaaya", "zai"];
 // These do not promise that they never sell data, so they get only projects that the person opened to such services.
 const MAY_SELL = ["zai"];
 /** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
-const ROOM = { requests: 20, tokens: 150000, context: 12000, prompt: 3500, completion: 6000 };
+const ROOM = { requests: 20, tokens: 150000, context: 12000, prompt: 3500, completion: 10000 };
 const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 },
   // Thinking counts as part of the answer here too. Reports name 5 free requests a minute.
   gemini: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },

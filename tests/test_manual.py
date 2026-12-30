@@ -202,9 +202,8 @@ class PageTests(DashboardCase):
         change = self.ask("GET", task + "/change")
         self.assertIn("+    return n * 2", change["changes"])
         self.ask("POST", task + "/approve", {"revision": change["revision"]})
-        project = self.until(lambda: not (now := self.project())["running"] and now["tasks"][0]["state"] == "COMMITTED" and now)
+        project = self.until(lambda: not (now := self.project())["running"] and [t["state"] for t in now["tasks"]] == ["COMMITTED", "BLOCKED"] and now)
         self.assertIsNone(project["error"])
-        self.assertEqual(project["tasks"][1]["state"], "BLOCKED")
 
     def test_a_paused_project_stays_paused(self):
         with controller(self.repo) as app:
