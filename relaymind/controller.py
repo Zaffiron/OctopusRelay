@@ -73,8 +73,7 @@ def mock_worker(task):
 def controller(directory, *, routes=(), clock=None, jitter=None, lease=True):
     """Open the state of a repository. Only running a project needs the lease."""
     repo = Repository(directory)
-    state = repo.common / "relaymind"
-    state.mkdir(mode=0o700, exist_ok=True)
+    state = repo.state()
     # The local lease lasts for the process lifetime. SIGKILL releases it.
     with (state / "lock").open("a") as lock:
         if lease or not is_current(state / "state.db"):  # Creating or upgrading the database needs it too.
@@ -186,7 +185,7 @@ class Controller:
 
     def leased(self):
         """Whether a process, or another thread of this one, is working in this repository right now."""
-        with (self.repo.common / "relaymind" / "lock").open("a") as lock:
+        with (self.repo.state() / "lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -216,12 +215,13 @@ class Controller:
     def merge(self, pid):
         """Bring the accepted work into the person's current branch and files, or change nothing."""
         head = self._project_head(self.project(pid))
-        if self.repo.git("status", "--porcelain", "--untracked-files=no"):
+        line_ends = self.repo.line_ends()
+        if self.repo.git(*line_ends, "status", "--porcelain", "--untracked-files=no"):
             raise ValueError("The folder has changes that are not committed yet. Commit or undo them first")
         try:
             merged = self.repo.combine(self.repo.head("HEAD"), head)
             if merged:
-                self.repo.git("merge", "--ff-only", "--no-overwrite-ignore", "-q", merged)
+                self.repo.git(*line_ends, "merge", "--ff-only", "--no-overwrite-ignore", "-q", merged)
                 return
             reason = "Your own files changed in the same places meanwhile"
         except subprocess.CalledProcessError as error:

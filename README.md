@@ -44,7 +44,7 @@ Only the Linux start was tested, so tell us if another one fails.
 
 On the page you can:
 
-- **Choose a folder:** a Git repository on this computer, or a new empty one.
+- **Choose a folder:** a Git repository on this computer, or a new empty one. On Windows the usual folder window opens.
 - **Create a project:** say what should be done, how private it is, and which command tests the code.
 - **Follow it:** the progress, the order of the tasks, who works on each and who approved it. You can run, pause and resume it.
 - **Choose what happens when an AI gets a task wrong twice:** a different model takes over, or it stops for you.
@@ -56,7 +56,9 @@ On the page you can:
   and what is left of its quotas. These count the use in the chosen folder only. You confirm the free plan and the terms yourself, for 90 days at a time.
 - **Compare the AI models** with the same exercises. See [below](#compare-the-ai-models).
 
-In WSL, keep projects in your Linux home folder. Windows files are slower there and may not work.
+On Windows, projects can stay where they are, such as in `Documents\GitHub`. Their progress is kept in your Linux home folder,
+in `~/.local/share/octopus-relay`, because a database is not safe on a Windows drive there. If you move or rename such a
+project, its files stay but its progress starts again.
 
 `python3 -m relaymind app` does the same as the double-click. `python3 -m relaymind --repo /path dashboard` shows
 one folder and opens no browser. `--provider-config PATH` uses your own file of services, and
@@ -468,7 +470,8 @@ pass.
 ## Recovery
 
 Each repository has one local controller lease (flock), released on exit.
-SQLite WAL state lives under the common Git directory in `relaymind/state.db`.
+SQLite WAL state lives under the common Git directory in `relaymind/state.db`. For a Windows drive in WSL it lives in
+`~/.local/share/octopus-relay`.
 The controller fences attempts, builds commits using an isolated temporary
 Git index, persists PREPARED evidence, then advances a dedicated
 `refs/relaymind/<uuid>` ref with compare-and-swap. HEAD, the user's index

@@ -11,13 +11,15 @@ import threading
 import time
 import unittest
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
 from relaymind.controller import controller
 from relaymind.dashboard import Dashboard, code_from_running, open_app, provider_list
-from relaymind.folders import browse, open_folder
+from relaymind.folders import _as_shown, browse, open_folder
 from relaymind.providers import PolicyEvidence, ProviderError, Quota
+from relaymind.repository import Repository
 from relaymind.settings import Settings
 from relaymind.simulation import simulated_routes
 from relaymind.store import MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, SCHEMA
@@ -466,6 +468,97 @@ class AppTests(DashboardCase):
                     self.assertIn(text, result.stdout)
                 self.assertEqual(result.returncode, 1)
 
+    def test_the_folder_window_of_windows(self):
+        self.begin()
+        self.assertFalse(self.ask("GET", "/api/state")["folder_window"])
+        self.ask("POST", "/api/folders/choose", {}, status=404)
+        tools = self.home / "tools"
+        tools.mkdir()
+        (tools / "wslpath").write_text(f"""#!/bin/sh
+printf '%s\\n' "$*" >> '{self.home}/asked'
+case "$2" in 'X:\\'*) exit 1;; 'C:\\'*) echo '{self.repo}';; *) echo 'C:\\script.ps1';; esac
+""")
+        (tools / "powershell.exe").write_text(f"""#!/bin/sh
+printf '%s\\n' "$*" >> '{self.home}/asked'
+while [ -e '{self.home}/wait' ]; do sleep .02; done
+. '{self.home}/answer'
+""")
+        for tool in tools.iterdir():
+            tool.chmod(0o755)
+        answer = self.home / "answer"
+        with patch("relaymind.repository.release", return_value="6.6-microsoft-standard-WSL2"), \
+                patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"):
+            self.assertTrue(self.ask("GET", "/api/state")["folder_window"])
+            answer.write_text("printf %s 'C:\\Users\\a person\\Pröject'")
+            self.assertEqual(self.ask("POST", "/api/folders/choose", {}), {"path": self.repo})
+            asked = (self.home / "asked").read_text()
+            self.assertIn("-File C:\\script.ps1", asked)
+            self.assertIn("-u C:\\Users\\a person\\Pröject", asked)
+            answer.write_text(":")
+            self.assertEqual(self.ask("POST", "/api/folders/choose", {}), {"path": None})
+            for reply, message in (("exit 1", "did not open"), ("printf %s 'X:\\far'", "cannot reach")):
+                answer.write_text(reply)
+                self.assertIn(message, self.ask("POST", "/api/folders/choose", {}, status=400)["error"])
+            # One window at a time, and the page still answers while it is open.
+            answer.write_text(":")
+            (self.home / "wait").touch()
+            first = threading.Thread(target=self.ask, args=("POST", "/api/folders/choose", {}))
+            first.start()
+            self.until(self.server.choosing.locked)
+            self.assertIn("already open", self.ask("POST", "/api/folders/choose", {}, status=400)["error"])
+            self.assertEqual(self.ask("POST", "/api/folders", {"path": self.repo}), {"folder": 0})
+            (self.home / "wait").unlink()
+            first.join(10)
+
+    def test_the_list_starts_at_the_windows_files(self):
+        users = self.home / "Users"
+        for name in ("Public", "Default", "ember"):
+            (users / name).mkdir(parents=True)
+        with patch("relaymind.repository.release", return_value="microsoft"), patch("relaymind.folders.WINDOWS_USERS", users):
+            self.assertEqual(browse()["path"], str(users / "ember"))
+            self.assertEqual([place["name"] for place in browse()["places"]], ["Windows files", "Linux files"])
+            (users / "other").mkdir()
+            self.assertEqual(browse()["path"], str(users))
+            self.assertEqual([_as_shown(path) for path in ("/mnt/c", "/mnt/d/My files/x", "/mnt/data", "/home/ember")],
+                             ["C:\\", "D:\\My files\\x", "/mnt/data", "/home/ember"])
+
+    def test_a_project_on_a_windows_drive(self):
+        git = partial(subprocess.run, cwd=self.repo, check=True, capture_output=True, text=True)
+        Path(self.repo, "text.txt").write_text("one\ntwo\n")
+        git(["git", "add", "-A"])
+        git(["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "text"])
+        with controller(self.repo) as app:  # As an earlier version did, inside the folder.
+            old = app.plan("goal", ["one"])
+        # Git for Windows writes Windows line ends, and only its own settings say so.
+        for name in git(["git", "ls-files"]).stdout.splitlines():
+            Path(self.repo, name).unlink()
+        git(["git", "-c", "core.autocrlf=true", "checkout", "--", "."])
+        os.utime(Path(self.repo, "text.txt"), (1, 1))  # Linux sees other times than Windows noted.
+        self.assertTrue(git(["git", "status", "--porcelain"]).stdout)
+        with patch("relaymind.repository.on_windows_drive", return_value=True), patch.dict(os.environ, HOME=str(self.home)):
+            with controller(self.repo) as app:
+                self.assertEqual(app.project(old)["goal"], "goal")
+                app.run(old)
+                app.merge(old)
+                state = app.repo.state()
+                self.assertEqual(app.repo.state(), state)
+            self.assertTrue(state.is_relative_to(self.home / ".local/share/octopus-relay"))
+            self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+            made = Path(self.repo, "relaymind-output/task-1.txt")
+            self.assertEqual(made.read_bytes(), b"one\r\n")
+            self.assertEqual(Path(self.repo, "text.txt").read_bytes(), b"one\r\ntwo\r\n")
+            self.assertEqual(git(["git", "-c", "core.autocrlf=true", "status", "--porcelain"]).stdout, "")
+            Path(self.repo, "text.txt").write_bytes(b"mine\r\n")
+            with controller(self.repo) as app, self.assertRaisesRegex(ValueError, "not committed"):
+                app.merge(old)
+            # The same address with another repository in it is another project.
+            (Repository(self.repo).common / "relaymind" / "id").unlink()
+            self.assertNotEqual(Repository(self.repo).state(), state)
+
+    def test_line_ends_are_left_alone_without_windows_files(self):
+        with patch("relaymind.repository.on_windows_drive", return_value=True):
+            self.assertEqual(Repository(self.repo).line_ends(), [])
+
     def test_browse_keeps_to_folders(self):
         (self.home / ".hidden").mkdir()
         (self.home / "file").write_text("x")
@@ -473,6 +566,8 @@ class AppTests(DashboardCase):
         for path in (str(self.home / "file"), "relative"):
             with self.assertRaises(ValueError):
                 browse(path)
+        (self.home / "nothing in it").mkdir()
+        self.assertEqual(open_folder(str(self.home / "nothing in it")), self.home / "nothing in it")
         inner = open_folder(str(self.home / "made"), create=True) / "inner"
         inner.mkdir()
         self.assertEqual(open_folder(str(inner)), self.home / "made")
