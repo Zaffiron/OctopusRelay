@@ -75,8 +75,11 @@ class Outcome:
     truncated: bool
 
 
-def run(repo, revision, command, *, limits=Limits(), read_only=()):
-    """Run command, a list of words, on a copy of revision. read_only names extra host paths to show."""
+def run(repo, revision, command, *, limits=Limits(), read_only=(), entered=""):
+    """Run command, a list of words, on a copy of revision. read_only names extra host paths to show.
+
+    entered is what a person would type. After it, the command finds the end of its input.
+    """
     if not command or any(not isinstance(word, str) or "\0" in word for word in command):
         raise ValueError("Provide a command to run")
     bwrap = shutil.which("bwrap")
@@ -98,7 +101,7 @@ def run(repo, revision, command, *, limits=Limits(), read_only=()):
                 for name in (".", *folders, *files):
                     os.chown(Path(folder, name), NOBODY, NOBODY, follow_symlinks=False)
         return _supervise(bwrap, [*_isolation(snapshot, etc, shared, limits), "--",
-                                  *_limited(command, limits)], limits, identity)
+                                  *_limited(command, limits)], limits, identity, entered.encode())
 
 
 def shared_path(path, repo):
@@ -163,24 +166,28 @@ def _call_filter():
 
 
 def _limited(command, limits):
-    # Set inside, where the process limit counts only the sandbox's own processes.
+    # Set inside, where the process limit counts only the sandbox's own processes. The processor time is more than all
+    # cores can spend, so that a busy loop ends with the verdict "timeout" and not as a failure without a reason.
+    processor_seconds = (limits.seconds + 1) * (os.cpu_count() or 1)
     return [
         "/usr/bin/prlimit", "--core=0", "--nofile=1024", f"--fsize={limits.workspace_bytes}",
-        f"--data={limits.memory_bytes}", f"--cpu={limits.seconds}", f"--nproc={limits.processes}",
+        f"--data={limits.memory_bytes}", f"--cpu={processor_seconds}", f"--nproc={limits.processes}",
         "/usr/bin/nice", "-n", "10",
         "/bin/sh", "-c", 'cp -a /snapshot/. /work/ || exit 125; exec "$@"', "sh", *command,
     ]
 
 
-def _supervise(bwrap, arguments, limits, identity):
+def _supervise(bwrap, arguments, limits, identity, entered=b""):
     started = time.monotonic()
-    with TemporaryFile() as status, TemporaryFile() as calls:
+    with TemporaryFile() as status, TemporaryFile() as calls, TemporaryFile() as typed:
+        typed.write(entered)
+        typed.seek(0)
         calls.write(_call_filter())
         calls.seek(0)
         try:
             process = subprocess.Popen(
                 [bwrap, "--json-status-fd", str(status.fileno()), "--seccomp", str(calls.fileno()), *arguments],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=typed if entered else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 pass_fds=(status.fileno(), calls.fileno()), start_new_session=True, cwd="/",
                 # The sandbox can read the environment of its first process, so give it none.
                 env={}, **identity,

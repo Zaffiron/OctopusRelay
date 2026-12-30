@@ -89,15 +89,21 @@ class Context:
             ranked.append((-score, len(content), path, body))
         return [(path, body) for _, _, path, body in sorted(ranked)]
 
-    def reject(self, problem, previous):
+    def reject(self, problem, previous=None):
         """Tell the next worker why an answer was turned down. Call it for the newest answer first."""
-        self._feedback += [
-            "A previous answer to this task was rejected.\n"
-            + without_secrets(_tail(problem, MAX_FEEDBACK_CHARACTERS)),
-            "That answer was:\n" + without_secrets(_tail(previous, MAX_PREVIOUS_CHARACTERS)),
-        ]
+        self._feedback.append("A previous answer to this task was rejected.\n"
+                              + without_secrets(_tail(problem, MAX_FEEDBACK_CHARACTERS)))
+        if previous is not None:
+            self._feedback.append("That answer was:\n" + without_secrets(_tail(previous, MAX_PREVIOUS_CHARACTERS)))
+
+    def shows(self, paths, limit):
+        """Whether text(limit) holds all these files whole."""
+        return set(paths) <= self._render(limit)[1]
 
     def text(self, limit):
+        return self._render(limit)[0]
+
+    def _render(self, limit):
         # The last part of the feedback is the first thing to give up when space is short.
         parts = list(self._intro)
         for part in self._feedback:
@@ -115,13 +121,14 @@ class Context:
         if shown < len(self._names):
             names += f"and {len(self._names) - shown} more\n"
         parts.append(names)
-        room = limit - _size(parts)
+        room, whole = limit - _size(parts), set()
         for path, body in self._ranked:
             part = f"=== Content of {path} ===\n{body}\n=== End of {path} ==="
             if len(part.encode()) + 2 <= room:
                 parts.append(part)
+                whole.add(path)
                 room -= len(part.encode()) + 2
-        return "\n\n".join(parts)
+        return "\n\n".join(parts), whole
 
 
 def _size(parts):

@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import shutil
@@ -190,11 +191,33 @@ class CodeWorker:
         return Result(reply if isinstance(reply, bytes) else json.dumps(reply).encode())
 
 
-FIX = answer(("calc.py", "return n", "return n * 2"))
-WRONG = answer(("calc.py", "return n", "return n + 1"))
+def doubles(expression):
+    """An answer that replaces the whole file, so it fits on the project and on an earlier try."""
+    return answer(("calc.py", "", f"def double(n):\n    return {expression}\n"))
+
+
+FIX = doubles("n * 2")
+tries = itertools.count(1)
+
+
+class Wrong(dict):
+    """The same mistake in new words each time, because repeating an answer to the letter changes nothing."""
+
+    def __call__(self):
+        return doubles(f"n + 1  # {next(tries)}")
+
+
+WRONG = Wrong(doubles("n + 1"))
 
 
 class CodingCase(RepositoryCase):
+    def setUp(self):
+        super().setUp()
+        # Most tests of the limit need only to reach it. test_stuck checks the real one.
+        limit = patch("relaymind.controller.MAX_REJECTED_CHANGES", 3)
+        limit.start()
+        self.addCleanup(limit.stop)
+
     def start(self, app, *steps, **coding):
         return app.plan("make it work", list(steps) or ["fix double"], policy="zero-cost",
                         coding=Coding(CHECK.split(), **coding))

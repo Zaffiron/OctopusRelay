@@ -12,10 +12,11 @@ from tests.test_review import APPROVE
 from tests.test_supervisor import proposal, task
 
 WANTED = {"requirements": ["It can be played", "Rooms differ"]}
+LISTED = {**WANTED, "is_contest": False, "failure": "", "is_random": False, "variety": ""}
 PLAYED = {"number": 1, "evidence": "play() in a.py asks for moves", "met": True}
-FULL = {"results": [PLAYED, {"number": 2, "evidence": "generate() draws them", "met": True}], "summary": "A game"}
+FULL = {"results": [PLAYED, {"number": 2, "evidence": "generate() draws them", "met": True}], "summary": "A game", "seen": "It can be lost"}
 LACKS = {"results": [PLAYED, {"number": 2, "evidence": "generate() always makes the same three", "met": False}],
-         "summary": "The same game every time"}
+         "summary": "The same game every time", "seen": "The same rooms twice"}
 
 
 class AnswerTests(unittest.TestCase):
@@ -27,11 +28,16 @@ class AnswerTests(unittest.TestCase):
                 self.assertEqual(str(caught.exception), reason)
 
     def test_accepts_only_a_complete_list(self):
-        self.assertEqual(goal.parse_list(json.dumps(WANTED).encode()), WANTED)
+        self.assertEqual(goal.parse_list(json.dumps({**LISTED, "failure": "not for a tool"}).encode()), WANTED)
+        game = goal.parse_list(json.dumps({**LISTED, "is_contest": True, "failure": "It dies", "is_random": True, "variety": "Rooms"}).encode())
+        self.assertEqual(game["requirements"], [*WANTED["requirements"], goal.FAILURE + "It dies", goal.VARIETY + "Rooms"])
+        bare = goal.parse_list(json.dumps({**LISTED, "is_contest": True}).encode())["requirements"][-1]
+        self.assertTrue(bare.startswith(goal.FAILURE) and len(bare) > len(goal.FAILURE))
         self.refuse(goal.parse_list, {
             "answer_not_json": [b"", b"\xff", b"[" * 60000],
-            "goal_check_wrong_fields": [[], {}, {**WANTED, "more": 1}, *({"requirements": bad} for bad in (
-                "x", [], ["x"] * 11, [""], [1], ["x" * 501], ["use password=abc"]))]})
+            "goal_check_wrong_fields": [
+                [], {}, WANTED, {**LISTED, "more": 1}, {**LISTED, "is_random": True, "variety": 1}, {**LISTED, "is_contest": 1}, {**LISTED, "failure": None},
+                *({**LISTED, "requirements": bad} for bad in ("x", [], ["x"] * 11, [""], [1], ["x" * 501], ["use password=abc"]))]})
 
     def test_accepts_only_a_comparison_with_every_requirement(self):
         found = goal.parse_check(json.dumps(LACKS).encode(), WANTED["requirements"])
@@ -40,7 +46,7 @@ class AnswerTests(unittest.TestCase):
         self.refuse(lambda output: goal.parse_check(output, WANTED["requirements"]), {
             "answer_not_json": [b"", b"fine", b"\xff", b"[" * 60000, b" " * 70000],
             "goal_check_wrong_fields": [[], {}, {**FULL, "met": True}, {**FULL, "summary": ""}, {**FULL, "results": "x"},
-                                        *({**FULL, "results": bad} for bad in ([], [PLAYED], [PLAYED, PLAYED], ["x", "y"], FULL["results"][::-1])),
+                                        *({**FULL, "results": bad} for bad in ([], [PLAYED], [PLAYED, PLAYED], ["x", "y"])),
                                         *({**FULL, "results": [{**PLAYED, **bad}, FULL["results"][1]]} for bad in (
                                             {"met": 1}, {"met": "true"}, {"number": True}, {"evidence": " "}, {"evidence": "x" * 5000}, {"more": 1}))]})
 
@@ -49,7 +55,7 @@ class Model:
     """Writes a new file for each task, approves everything, and follows a script for plans and goal checks."""
 
     def __init__(self, *checks, plans=()):
-        self.checks, self.plans, self.requests, self.wanted = list(checks), list(plans), [], WANTED
+        self.checks, self.plans, self.requests, self.wanted, self.runs = list(checks), list(plans), [], LISTED, {"runs": []}
 
     def estimate_usage(self, request):
         return {"requests": 1}
@@ -59,7 +65,7 @@ class Model:
 
     def invoke(self, model, request):
         self.requests.append(request)
-        reply = {"code": answer((f"{request.objective.replace(' ', '_')}.py", "", "x = 1\n")), "review": APPROVE, "list": self.wanted}.get(request.kind)
+        reply = {"code": answer((f"{request.objective.replace(' ', '_')}.py", "", "x = 1\n")), "review": APPROVE, "list": self.wanted, "try": self.runs}.get(request.kind)
         if reply is None:
             reply = (self.checks if request.kind == "goal" else self.plans).pop(0)
         if callable(reply):
@@ -171,7 +177,7 @@ class GoalTests(CodingCase):
             app.run(pid)
             self.assertEqual(self.work(app), [("one", "COMMITTED")])  # The plan was made without it.
             self.assertTrue(project_view(app, pid)["goal_open"])
-            self.writer.wanted = WANTED
+            self.writer.wanted = LISTED
             app.run(pid)  # Nothing can be compared without a list, so it is asked for again.
             self.assertFalse(project_view(app, pid)["goal_open"])
 

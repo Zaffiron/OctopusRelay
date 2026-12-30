@@ -1,0 +1,118 @@
+import json
+import shutil
+import unittest
+from unittest.mock import patch
+
+from relaymind import goal, tryout
+from relaymind.repository import Repository
+from tests.test_coding import RepositoryCase
+
+GAME = """import random, sys
+life, boss = {life}, 6
+print("Room", random.random())
+while True:
+    move = input("hit, block or rest> ").split()
+    if {check} and not move:
+        print("hit, block or rest")
+        continue
+    if move[0] == "hit":
+        boss -= random.randint(1, 3)
+    if boss <= 0:
+        print(f"After a long fight, you {{'win'}} the crown")
+        break
+    if move[0] != "block":
+        life -= random.randint(0, 2)
+    if life <= 0:
+        print("You die")
+        break
+"""
+COMMAND = "python3 game.py"
+
+
+def plan(**changes):
+    return {"runs": [{"user": "good", "command": COMMAND, "input": "hit\nblock", "repeat": True},
+                     {"user": "thoughtless", "command": COMMAND, "input": "rest", "repeat": False},
+                     {"user": "mistaken", "command": COMMAND, "input": "\nfly\nhit", "repeat": True}],
+            "words": ["hit", "block", "rest"], "won": "After a long fight", **changes}
+
+
+def games(**changes):
+    return {"played": 30, "won": 10, "lost": 20, "broke": 0, "thoughtless": 5, "thoughtless_won": 0, "error": "", **changes}
+
+
+class PlanTests(unittest.TestCase):
+    def test_keeps_only_what_is_usable(self):
+        self.assertEqual(tryout.parse_plan(json.dumps(plan()).encode()), plan())
+        for output in (b"", b"no", b"[]", b"{}", b"[" * 60000, b" " * 70000, json.dumps({**plan(), "runs": 1}).encode()):
+            self.assertEqual(tryout.parse_plan(output), tryout.NOTHING)
+        self.assertEqual(tryout.NOTHING["runs"], [])
+        run = plan()["runs"][0]
+        for bad in ({"user": "root"}, {"command": ""}, {"command": "a 'b"}, {"command": "a\nb"}, {"input": "\0"}, {"input": "x" * 1001},
+                    {"command": "login password=abc"}, {"input": "\ud800"}):
+            with self.subTest(bad):
+                self.assertEqual(tryout.parse_plan(json.dumps(plan(runs=[{**run, **bad}])).encode())["runs"], [])
+        self.assertEqual(len(tryout.parse_plan(json.dumps(plan(runs=[run] * 9)).encode())["runs"]), tryout.MAX_RUNS)
+
+    def test_what_follows_from_the_count(self):
+        for easy, hard, count in ((False, False, None), (False, False, games()), (True, False, games(won=21, lost=9)),
+                                  (True, False, games(thoughtless_won=3)), (True, False, games(won=5, lost=0)),
+                                  (False, False, games(won=0, lost=0)), (False, True, games(won=0, lost=30))):
+            with self.subTest(count):
+                self.assertEqual((tryout.too_easy(count), tryout.too_hard(count)), (easy, hard))
+
+    def test_the_count_outweighs_the_model(self):
+        wanted = ["It is a game", goal.FAILURE + "it dies"]
+
+        def judged(met, count):
+            answer = {"seen": "s", "summary": "s", "results": [{"number": n, "evidence": "e", "met": met} for n in (2, 1)]}
+            return [(item["requirement"], item["met"]) for item in goal.parse_check(json.dumps(answer).encode(), wanted, count)["requirements"]]
+        self.assertEqual(judged(True, None), [(wanted[0], True), (wanted[1], True)])
+        self.assertEqual(judged(True, games(won=30, lost=0)), [(wanted[0], True), (wanted[1], False)])
+        self.assertEqual(judged(False, games()), [(wanted[0], False), (wanted[1], True)])
+        self.assertEqual(judged(True, games(won=0, lost=30, broke=1))[2:], [(goal.HARD_TO_WIN, False), (goal.STURDY, False)])
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed, so trying results out is NOT tested")
+class TryTests(RepositoryCase):
+    def carry_out(self, asked, life=5, check=True):
+        self.commit({"game.py": GAME.format(life=life, check=check)})
+        repo = Repository(self.repo)
+        with patch.object(tryout, "GAMES", 12):
+            return tryout.carry_out(repo, repo.head("HEAD"), asked)
+
+    def test_plays_and_counts(self):
+        found = self.carry_out(plan())
+        self.assertEqual([run["user"] for run in found["runs"]], ["good", "good", "thoughtless", "mistaken"])
+        self.assertEqual({run["status"] for run in found["runs"]}, {"passed"})  # Also where the model forgot "repeat".
+        count = found["games"]
+        self.assertEqual((count["played"], count["won"] + count["lost"], count["broke"]), (12, 12, 0))
+        self.assertEqual((count["thoughtless"], count["thoughtless_won"]), (tryout.THOUGHTLESS_GAMES, 0))
+        [text] = tryout.as_rule(found, 4000)
+        for part in ("12 times with random entries", "won 0 of 5 games", "The same entries as in run 1", "Entered: hit | block, and again"):
+            self.assertIn(part, text)
+
+    def test_easy_hard_and_broken_games(self):
+        self.assertTrue(tryout.too_easy(self.carry_out(plan(), life=500)["games"]))
+        self.assertTrue(tryout.too_hard(self.carry_out(plan(words=["rest"]), life=1)["games"]))
+        broken = self.carry_out(plan(), check=False)["games"]
+        self.assertEqual(broken["broke"], 1)
+        self.assertIn("IndexError", broken["error"])
+
+    def test_no_count_without_a_sure_sign_of_winning(self):
+        # The first is not in the code like this.
+        for life, changes in enumerate(({"won": "You win"}, {"won": ""}, {"words": []}), 5):
+            self.assertIsNone(self.carry_out(plan(**changes), life)["games"])
+        self.assertEqual(self.carry_out(tryout.NOTHING, 9), {"runs": [], "games": None})
+        self.assertEqual(tryout.as_rule({"runs": [], "games": None}, 4000), [])
+
+    def test_a_tool_reads_its_input_once(self):
+        self.commit({"up.py": "import sys\nprint(sys.stdin.read().upper())\n"})
+        repo = Repository(self.repo)
+        asked = {**tryout.NOTHING, "runs": [{"user": "good", "command": "python3 up.py", "input": "abc", "repeat": False}]}
+        found = tryout.carry_out(repo, repo.head("HEAD"), asked)
+        self.assertEqual([run["output"] for run in found["runs"]], ["ABC\n\n"] * 2)
+        self.assertIn("Exactly the same came out", tryout.as_rule(found, 4000)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

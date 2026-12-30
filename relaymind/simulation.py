@@ -27,9 +27,11 @@ class SimulatedProvider:
                 "summary": "The simulator writes the objective to a file", "unresolved": [],
             }).encode())
         if request.kind == "goal":
-            return Result(b'{"results": [{"number": 1, "evidence": "Simulated", "met": true}], "summary": "Simulated"}')
+            return Result(b'{"seen": "Simulated", "results": [{"number": 1, "evidence": "Simulated", "met": true}], "summary": "Simulated"}')
+        if request.kind == "try":
+            return Result(b'{"runs": [], "words": [], "won": ""}')
         if request.kind == "list":
-            return Result(json.dumps({"requirements": [request.objective[:500]]}).encode())
+            return Result(json.dumps({"requirements": [request.objective[:500]], "is_contest": False, "failure": "", "is_random": False, "variety": ""}).encode())
         if request.kind == "review":
             return Result(b'{"verdict": "approve", "problems": [], "summary": "Simulated"}')
         return Result((request.objective + "\n").encode())

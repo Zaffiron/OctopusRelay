@@ -15,6 +15,7 @@ from .local_server import LocalOpener
 from .providers import ProviderError, Result, RouteSafetyError
 from .review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from .supervisor import PLAN_MESSAGE, PLAN_SCHEMA
+from .tryout import TRY_MESSAGE, TRY_SCHEMA
 
 MAX_RESPONSE_BYTES = 1_048_576
 SYSTEM_MESSAGE = (
@@ -24,7 +25,7 @@ SYSTEM_MESSAGE = (
 # Requests that ask for JSON, by kind: the instructions and the shape of the answer.
 STRUCTURED = {"plan": (PLAN_MESSAGE, PLAN_SCHEMA), "code": (CODE_MESSAGE, CODE_SCHEMA),
               "review": (REVIEW_MESSAGE, REVIEW_SCHEMA), "list": (LIST_MESSAGE, LIST_SCHEMA),
-              "goal": (GOAL_MESSAGE, GOAL_SCHEMA)}
+              "goal": (GOAL_MESSAGE, GOAL_SCHEMA), "try": (TRY_MESSAGE, TRY_SCHEMA)}
 
 
 def response_format(kind, plan_format):
@@ -39,7 +40,7 @@ def response_format(kind, plan_format):
 OVERHEAD = {kind: len(message.encode()) + len(json.dumps(response_format(kind, "json_schema")))
             for kind, (message, _) in STRUCTURED.items()}
 # Writing and judging code takes longer than the short answers of other requests.
-TIMEOUT_SECONDS = {"code": 180, "review": 180, "goal": 180}
+TIMEOUT_SECONDS = {"code": 180, "review": 180, "goal": 180, "try": 180}
 # OpenRouter's longest limit is one day. A later reset time is not credible.
 MAX_RESET_SECONDS = 2 * 86400
 

@@ -35,6 +35,9 @@ Reply with one JSON object only, with exactly these keys:
 Do not make the goal smaller. Everything it asks for, with what its words normally mean, belongs to some task and its
 "acceptance". A worker does not see your thoughts, so say it there: a "game" needs a way to play it and to lose it,
 "procedural" needs results that differ from run to run. Do not add what the goal does not ask for.
+Decide for the worker what makes the result good to use, and write it into the objective with its rules and numbers. For a
+game: what the player can choose between on a turn, why a careless player loses and a thoughtful one can win, and what is
+new each time. Wrong entries never end the program: it says what is possible.
 Never include passwords, keys or other secrets."""
 
 

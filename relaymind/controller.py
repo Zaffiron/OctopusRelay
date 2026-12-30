@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import PurePosixPath
 
 from . import benchmark, goal, sandbox
-from .changes import MAX_REJECTED_CHANGES, STUCK_AFTER, ChangeError, apply_changes, parse_answer
+from .changes import MAX_REJECTED_CHANGES, STUCK_AFTER, ChangeError, apply_changes, on_top_of, parse_answer
 from .context import Context, looks_secret, without_secrets
 from .manual import CHAT, PERSON, answer_in, chat_route, prompt
 from .parallel import Traffic, run_all
@@ -30,9 +30,24 @@ CODE_PLAN_RULES = (
     "The tasks are changes to the Git repository described below. Every task must leave the check "
     "command passing, so put new code and its tests in the same task. The controller runs the check "
     "itself: do not plan tasks that only run, review or commit something.",
+    "Plan working versions, not layers. The first task builds the smallest version that the user can start and use from "
+    "beginning to end, with everything the goal cannot do without. Each later task adds something that the user notices, "
+    "and it still works from beginning to end. A small goal needs one to three tasks. Do not plan tasks that only make "
+    "a package, data classes, helpers or a part that nothing uses yet. If the goal is something to start, name the "
+    "file that starts it in the first task, and write each \"acceptance\" as what happens when the user starts it and "
+    "what they enter.",
 )
 
 
+REPAIR_RULE = ("The repository below already holds the last answer to this task, which was turned down. Repair it: find the cause "
+               "and fix that with as few and as small edits as you can. Leave alone what works. If a test shows that the "
+               "result does not do what the goal needs, then change the result and not the test. To take a new file out "
+               "again, replace all of it with nothing.")
+CHECK_RESULTS = {
+    "timeout": "The check did not end in time. Look for a loop that never ends, such as a fight that nobody can win or lose "
+               "or a test that enters the same thing for ever, and give each loop in a test a limit. ",
+    "memory": "The check used too much memory. ",
+}
 HINT = "The person in charge says this about the task: "
 
 
@@ -58,6 +73,10 @@ class Coding:
 
     def rules(self):
         rules = []
+        if "unittest" in self.check:
+            # The three models that were tried all missed this, and "NO TESTS RAN" does not tell them why.
+            rules.append("unittest finds only files named test*.py that are in the main folder, or in folders that contain "
+                         "an __init__.py. It reports a failure if it finds no test.")
         if not self.edit_tests:
             rules.append("Tests and test settings that existed before this project may not be changed. "
                          "Put new tests in new files.")
@@ -389,10 +408,11 @@ class Controller:
         return files, context
 
     def _code_request(self, task, project, kind, context):
-        def request_for(route):
-            room = route.context_bytes - len(task["objective"].encode()) - 2
-            return Request(task["objective"], project["privacy"], kind, context.text(room))
-        return request_for
+        return lambda route: Request(task["objective"], project["privacy"], kind, context.text(self._room(task, route)))
+
+    @staticmethod
+    def _room(task, route):
+        return route.context_bytes - len(task["objective"].encode()) - 2
 
     def _require_reviewer(self, coding):
         models = {model_name(route.model) for route in self.router.routes if route.enabled}
@@ -511,18 +531,34 @@ class Controller:
 
     def _write_change(self, task, project, coding, excluded):
         base = self._project_head(project)
-        files, context = self._coding_context(task, base, project, coding, rules=coding.rules())
+        rules = [*coding.rules(), *goal.as_rule(self.db, project["id"])]
+        files, context = self._coding_context(task, base, project, coding, rules=rules)
         self._add_feedback(task, context)
+        ask = self._code_request(task, project, "code", context)
+        last_try, repairs = self._last_try(task, base, files), set()
+        if last_try:
+            _, tried = self._coding_context(task, last_try["revision"], project, coding,
+                                            hint="\n" + "\n".join(last_try["contents"]), rules=[REPAIR_RULE, *rules])
+            self._add_feedback(task, tried, last_try["id"])
+            repair = self._code_request(task, project, "code", tried)
+
+        def request_for(route):
+            # A model can only repair what it sees. If the last try is too long for it, it starts again.
+            if not last_try or not tried.shows(last_try["contents"], self._room(task, route)):
+                return ask(route)
+            repairs.add(route.key)
+            return repair(route)
         failed = self._failed_models(task)
         last = {route.key for route in self.router.routes if model_name(route.model) in failed}
-        answer = self.dispatch(task, self._code_request(task, project, "code", context), excluded, last=last)
+        answer = self.dispatch(task, request_for, excluded, last=last)
         if not answer:
             return False
         route, attempt, output = answer
         if failed and route.key not in last:
             with transaction(self.db):
                 event(self.db, task["project"], "TAKEN_OVER", task=task["id"], provider=route.key, attempt=attempt)
-        status, result = self._check_answer(task, project, coding, base, files, output)
+        status, result = self._check_answer(task, project, coding, base, files, output,
+                                            last_try if route.key in repairs else None)
         with transaction(self.db):
             self._keep_check(attempt, output, result)
             if status != "CHECKED":
@@ -533,15 +569,37 @@ class Controller:
                                 provider=route.key, attempt=attempt, revision=result["revision"])
         return True
 
-    def _check_answer(self, task, project, coding, base, files, output):
-        """Build a commit from an answer and run the check on it. Return the attempt's status and its check."""
+    def _last_try(self, task, base, files):
+        """The newest change of this task that was turned down, if it still fits on base, or None."""
+        row = self.db.execute(
+            """SELECT attempts.id, checks.revision FROM attempts JOIN checks ON checks.attempt=attempts.id
+               WHERE task=? AND attempts.status IN ('CHECK_FAILED','REVIEW_REJECTED') AND checks.revision IS NOT NULL
+               ORDER BY attempts.id DESC LIMIT 1""", (task["id"],)).fetchone()
+        try:
+            if not row or self.repo.head(row["revision"] + "^") != base:
+                return None
+        except subprocess.CalledProcessError:
+            return None  # Git removes commits that nothing points to after some weeks.
+        tried = self.repo.files(row["revision"])
+        changed = [path for path in tried if tried[path] != files.get(path)]
+        return {**row, "contents": dict(self.repo.read(tried, changed))}
+
+    def _check_answer(self, task, project, coding, base, files, output, last_try=None):
+        """Build a commit from an answer and run the check on it. Return the attempt's status and its check.
+
+        The commit is always one change on base, also if the answer repairs an earlier try.
+        """
         # Workers may correct tests that they added themselves, but not the operator's.
         protected = () if coding.edit_tests else self.repo.files(project["base"])
         result = dict.fromkeys(("revision", "status", "exit_code", "seconds", "output", "manifest_hash"))
         try:
+            start = self.repo.files(last_try["revision"]) if last_try else files
             contents = apply_changes(
-                parse_answer(output), files, lambda path: next(self.repo.read(files, [path]))[1],
+                parse_answer(output), start, lambda path: next(self.repo.read(start, [path]))[1],
                 allowed=coding.allowed, protected=protected)
+            if last_try:
+                paths = [path for path in {**last_try["contents"], **contents} if path in files]
+                contents = on_top_of(last_try["contents"], contents, dict(self.repo.read(files, paths)))
             result["revision"], result["manifest_hash"] = self.repo.commit(base, task, contents)
             outcome = sandbox.run(self.repo, result["revision"], coding.check, read_only=coding.read_only)
         except sandbox.SandboxError:
@@ -589,7 +647,8 @@ class Controller:
             with transaction(self.db):
                 self.db.execute("INSERT OR REPLACE INTO handoffs VALUES(?,?)", (tid, base))
                 self.transition(task, "MANUAL", update_attempt=False)
-        _, context = self._coding_context(task, base, project, coding, rules=coding.rules())
+        _, context = self._coding_context(task, base, project, coding,
+                                          rules=[*coding.rules(), *goal.as_rule(self.db, project["id"])])
         self._add_feedback(task, context)
         return prompt(task["objective"], context)
 
@@ -648,19 +707,22 @@ class Controller:
             self.transition(task, "QUEUED", attempt_status="REVIEWED", reason="review_approved", provider=PERSON,
                             attempt=attempt, revision=revision)
 
-    def _add_feedback(self, task, context):
-        """Show the next worker the last wrong answers, newest first, also after a restart."""
+    def _add_feedback(self, task, context, shown=None):
+        """Show the next worker the last wrong answers, newest first, also after a restart.
+
+        shown is the attempt whose files the worker sees anyway. From there on, only the problems are of use.
+        """
         rows = self.db.execute(
-            """SELECT checks.status, checks.output, provider_drafts.body, reviews.review FROM attempts
+            """SELECT attempts.id, checks.status, checks.output, provider_drafts.body, reviews.review FROM attempts
                JOIN checks ON checks.attempt=attempts.id JOIN provider_drafts ON provider_drafts.attempt=attempts.id
                LEFT JOIN reviews ON reviews.candidate=attempts.id
                WHERE attempts.task=? AND attempts.status IN ('INVALID_CHANGE','CHECK_FAILED','REVIEW_REJECTED','CONFLICT')
                ORDER BY attempts.id DESC LIMIT ?""", (task["id"], STUCK_AFTER)).fetchall()
         for row in rows:
             problem = as_feedback(json.loads(row["review"])) if row["status"] == "passed" else \
-                f"Result: {row['status']}. Details, or the end of the check's output:\n" \
+                f"Result: {row['status']}. {CHECK_RESULTS.get(row['status'], '')}Details, or the end of the check's output:\n" \
                 + row["output"].decode(errors="replace")
-            context.reject(problem, row["body"].decode(errors="replace"))
+            context.reject(problem, None if shown and row["id"] <= shown else row["body"].decode(errors="replace"))
 
     def rejected(self, tid):
         """What happened to each wrong change of a task, for the person who has to step in."""
@@ -745,7 +807,7 @@ class Controller:
             context = Context(self.repo, self.repo.files(self._newest(project)), goal=project["goal"],
                               task=project["goal"], check=shlex.join(coding.check), rules=[
                                   *CODE_PLAN_RULES, *coding.rules(), *([HINT + task["hint"]] if task["hint"] else []),
-                                  *goal.as_rule(self.db, project["id"]), *remaining(self, task), *material])
+                                  *goal.as_rule(self.db, project["id"], planner=True), *remaining(self, task), *material])
 
         def request_for(route):
             room = route.context_bytes - len(task["objective"].encode()) - 2
