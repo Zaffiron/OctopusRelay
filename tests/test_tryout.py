@@ -156,6 +156,18 @@ else:
             self.commit({"game.py": "print('Fight for victory!')\ninput('You won!')\n"})
             self.assertIsNone(tryout.carry_out(repo, repo.head("HEAD"), {**tryout.NOTHING, "runs": runs})["games"])
 
+    def test_the_careful_player_is_not_confused_by_a_menu(self):
+        """The menu names all moves on every turn, after the announcement. The door takes entries that the model forgot in "words"."""
+        self.commit({"game.py": FIGHT.replace("life = 30\n", "life = 30\nwhile input('door 1 or 2> ') not in ('1', '2'):\n    pass\n").replace(
+            'It {move}.")', 'It {move}.\\nattack or block it when it swings, raises its shield or winds up")')})
+        repo = Repository(self.repo)
+        asked = plan(runs=[{"user": "good", "command": COMMAND, "input": "attack", "repeat": True}], words=["attack", "block", "heal"], won="You win",
+                     reactions=[["door", "1"], ["swings", "block"], ["raises", "heal"], ["winds up", "attack"]])
+        with patch.object(tryout, "GAMES", 12):
+            count = tryout.carry_out(repo, repo.head("HEAD"), asked)["games"]
+        self.assertGreaterEqual(count["careful_won"], 7)
+        self.assertGreater(count["lost"], 9)
+
     def test_a_small_success_is_no_win(self):
         """"Victory" after each room says nothing about the whole game. The text that comes up once counts, if there is one."""
         rooms = "for room in range(3):\n    if input('door 1 or 2> ') == '2':\n        print('Victory in this room!')\n"

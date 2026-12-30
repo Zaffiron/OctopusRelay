@@ -40,6 +40,7 @@ MAX_REACTIONS = 20
 CAREFUL_PLAYER = """
 import json, os, select, subprocess, sys, time
 ask = json.loads(sys.argv[1])
+usual = {}  # For each question that the game asks: how often each text comes up at least, for example because a menu names them all.
 count, end = {"careful": 0, "careful_won": 0, "game": ""}, time.monotonic() + ask["seconds"]
 for number in range(ask["games"]):
     if time.monotonic() > end:
@@ -56,7 +57,13 @@ for number in range(ask["games"]):
         silent += 1
         if not new and silent < 10:
             continue
-        place, entry = max(((new.lower().rfind(text.lower()), entry) for text, entry in ask["reactions"]), default=(-1, ""))
+        low = new.lower()
+        times = [low.count(text.lower()) for text, _ in ask["reactions"]]
+        least = usual.setdefault("".join(c for c in low.rstrip().rpartition("\\n")[2] if not c.isdigit()), times)
+        least[:] = map(min, least, times)
+        # What comes up more often than usual is the news. Otherwise the last text counts.
+        found, place, entry = max(((now > old, low.rfind(text.lower()), entry) for (text, entry), now, old in zip(ask["reactions"], times, least)),
+                                  default=(False, -1, ""))
         if place < 0:
             entry, other = ask["words"][other % len(ask["words"])], other + 1
         else:
@@ -200,7 +207,8 @@ def _countable(plan, source, start):
 
     A model that gives no entries for a game would else switch the count off, and nobody would notice that it is too easy.
     """
-    words = [word for word in plan["words"] if word.strip().lower() not in LEAVE]
+    # Models forget the answers to its other questions, such as "door 1 or 2", and then nobody gets past the first door.
+    words = [word for word in dict.fromkeys([*plan["words"], *(entry for _, entry in plan["reactions"])]) if word.strip().lower() not in LEAVE][:MAX_WORDS]
     signs = [plan["won"]] if plan["won"] and plan["won"] in source else []
     if not plan["runs"] or not (words or any(run["repeat"] for run in plan["runs"])):
         return {**plan, "words": words, "signs": signs}

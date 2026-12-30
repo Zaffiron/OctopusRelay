@@ -509,7 +509,7 @@ Replace them only after verifying the actual route. To configure Groq, use
   limits, for its longer instructions. Reasoning models spend part of the
   completion limit on thinking, so 2048 is a safer value for them than 128.
 - Workers that change code need more room than the text example above, such as
-  `context_bytes` 12000 with `prompt` 3500 and `completion` 10000. Reasoning alone
+  `context_bytes` 20000 with `prompt` 6000 and `completion` 10000. Reasoning alone
   can take over 6,000 tokens (seen with `openai/gpt-oss-120b` on 2026-12-30), and an answer that is cut off counts as a wrong one. A request reserves
   about 1,500 tokens more for its instructions. If that exceeds a per-minute token
   quota, set the daily quota instead and let the provider's 429 pace the requests.

@@ -90,7 +90,7 @@ In the end it is started and played many times: with random entries, with the sa
 # and reacting right nearly all. Who takes a random choice in almost every second turn still wins about 78. Free models forget
 # most of what makes a fight worth playing, also when they are asked for it.
 FIGHT_RECIPE = """\
-If the goal has fights and says nothing else about them, build them like this. The numbers were tested, so keep them:
+If the overall goal has fights and says nothing else about them, build them like this. The numbers were tested, so keep them.
 - The player has 30 life. There is one enemy in each room, with 12, 16 and 30 life. The last one is the boss, in the last room.
 - Before each turn the game draws the enemy's next move and says which one it is. Then it asks for attack, block or heal:
   - "swings": attack deals 4 and costs 6 life. block deals 3 and costs 2. heal gives 4 and costs 6.
@@ -98,11 +98,15 @@ If the goal has fights and says nothing else about them, build them like this. T
   - "winds up": attack deals 8 and costs 3. block deals 0 and costs 5. heal gives 4 and costs 9.
 - Damage first. An enemy that falls does nothing more. Then healing, up to 30, and then what it costs.
 - Each enemy prefers one of the three moves, three times as likely as each other one. Its name and look hint at which.
-- After a won fight the player finds two of these at random and takes one: 8 life, attack deals 1 more, block costs 1 less.
-- Two doors lead on, and what is heard behind each hints at the enemy there. The boss is behind the last one.
+- After the first and the second won fight, not after the boss, the player finds two of these at random and takes one: 8 life, attack deals 1 more, block costs 1 less.
+- Before the first and the second room the player chooses between two doors. What is heard behind each hints at the enemy there.
+  Behind the last door is the boss.
 - The game shows the life of both, a small map of the rooms, and at the start what the three choices do.
-- The function that asks for a choice gets the announced move, so that a test can play with a strategy that reacts to it.
+- So that a test can play with a strategy that reacts, it can put its own function in place of the one that asks for a choice.
+  That function gets the announced move. How this is done is free.
 Names, places and texts are yours, and are drawn from longer lists."""
+COPIED_WRONG = "If the task names other numbers than these, a planner copied them wrong. These count, and it is no fault to follow them."
+CHANGED = "The user changed the plan. Where that says something else than these rules for fights, the user is right."
 VARIETY = "Starting it twice gives two different things to deal with, and not only other numbers: "
 
 GOAL_MESSAGE = """\
@@ -326,9 +330,18 @@ def as_rule(db, pid, *, planner=False):
         else "Do for real what belongs to your task, and make the rest possible:")
     rules = [rule + "\n" + "\n".join(f"- {item}" for item in found), *decisions(db, pid)[0]]
     if any(item.startswith(FAILURE) for item in found):
-        asked = db.execute("SELECT goal FROM projects WHERE id=?", (pid,)).fetchone()["goal"]
-        rules += [CONTEST_RULE] + [FIGHT_RECIPE] * bool(FIGHT.search(asked))
+        rules += [CONTEST_RULE, *recipe(db, pid)]
+        if planner:
+            rules.append("Whoever writes the code sees all of this too. So do not repeat rules and numbers in the tasks.")
     return rules
+
+
+def recipe(db, pid):
+    """The tested rules for fights, if this goal has them. A reviewer needs them too: a plan may have copied a number wrong."""
+    asked = db.execute("SELECT goal FROM projects WHERE id=?", (pid,)).fetchone()["goal"]
+    if not FIGHT.search(asked) or not any(item.startswith(FAILURE) for item in expected(db, pid)):
+        return []
+    return [FIGHT_RECIPE, CHANGED if decisions(db, pid)[1] else COPIED_WRONG]
 
 
 def _last(db, pid):
