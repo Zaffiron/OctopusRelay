@@ -120,6 +120,10 @@ dialog:has(.changes) { width: min(64rem, calc(100vw - 2rem)); }
 .changes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; justify-items: start; }
 .changes pre { width: 100%; max-height: 65dvh; margin: 0; padding: 1rem; overflow: auto; border-radius: .5rem; background: var(--page);
   font: .8125rem/1.5 ui-monospace, monospace; tab-size: 4; }
+.code { font: 600 1.75rem/1.4 ui-monospace, monospace; letter-spacing: .05em; }
+.device { display: flex; justify-content: space-between; align-items: center; gap: 1rem; overflow-wrap: anywhere; }
+.entry { display: grid; gap: 1.125rem; width: 100%; }
+.entry .action { justify-self: start; }
 .picker { max-height: 18rem; overflow: auto; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: .5rem; }
 .picker button { display: flex; justify-content: space-between; gap: 1rem; width: 100%; min-height: 2.75rem; padding: .5rem 1rem;
   border: 0; background: none; text-align: left; overflow-wrap: anywhere; }

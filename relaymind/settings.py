@@ -41,7 +41,7 @@ class Settings:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.services = Path(services or self.directory / "services.json")
 
-    def _read(self, name, default):
+    def read(self, name, default):
         path = self.directory / name
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
 
@@ -49,13 +49,13 @@ class Settings:
         write_private(self.directory / name, data)
 
     def folders(self):
-        return [Path(path) for path in self._read("folders.json", [])]
+        return [Path(path) for path in self.read("folders.json", [])]
 
     def remember_folders(self, folders):
         self.write("folders.json", [str(path) for path in folders])
 
     def key(self, name):
-        return self._read("keys.json", {}).get(name) or os.environ.get(name)
+        return self.read("keys.json", {}).get(name) or os.environ.get(name)
 
     def entries(self):
         return read_entries(self.services) if self.services.exists() else []
@@ -87,7 +87,7 @@ class Settings:
         if name and not key and not self.key(name):
             raise ValueError("Enter the API key of this service")
         if name and key:
-            self.write("keys.json", {**self._read("keys.json", {}), name: key})
+            self.write("keys.json", {**self.read("keys.json", {}), name: key})
         write_private(self.services, entries)
 
     def remove_service(self, key):
@@ -99,7 +99,7 @@ class Settings:
 
     def running(self):
         """Where a dashboard was last started: {"port": ..., "key": ...}. It may have ended since."""
-        return self._read("running.json", None)
+        return self.read("running.json", None)
 
     def started(self, port, key):
         self.write("running.json", {"port": port, "key": key, "since": int(time.time())})
