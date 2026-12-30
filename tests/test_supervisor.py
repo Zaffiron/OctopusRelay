@@ -54,7 +54,7 @@ class ProposalTests(unittest.TestCase):
         [joined] = as_one_task(steps, "Make a Tiny game")["tasks"]
         self.assertEqual(joined, {"objective": "Do all of this as one change: (1) a room (2) a boss",
                                   "acceptance": "(1) done (2) done", "depends_on": [], "independent_of": []})
-        long = proposal(*[task("x" * MAX_OBJECTIVE_BYTES)] * 2)
+        long = proposal(*[task("x" * MAX_OBJECTIVE_BYTES)] * 3)
         for plan, goal in ((steps, "Make a game"), (steps, "Tell a minister"), (long, "a tiny game"), (proposal(task("a")), "a tiny game")):
             self.assertIs(as_one_task(plan, goal), plan)
 

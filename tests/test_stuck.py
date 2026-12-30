@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from relaymind import sandbox
 from relaymind.changes import MAX_REJECTED_CHANGES
-from relaymind.controller import REPAIR_RULE, Coding
+from relaymind.controller import ADD_A_TEST, REPAIR_RULE, Coding
 from relaymind.providers import ProviderError, Quota
 from tests.test_coding import FIX, WRONG, CodeWorker, CodingCase, answer, doubles
 from tests.test_review import APPROVE, REJECT
@@ -109,6 +109,12 @@ class StuckTests(CodingCase):
             self.assertEqual((self.state(app)[0], len(self.writers(app))), ("NEEDS_REVIEW", 6))
         self.assertIn("__init__.py", worker.requests[0].context)
         self.assertIn("a loop that never ends", worker.requests[1].context)
+
+    def test_says_what_to_do_if_the_check_found_no_test(self):
+        worker = CodeWorker(FIX, WRONG, WRONG)
+        with self.app(self.named("a", worker)) as app:
+            app.run(app.plan("double", ["fix it"], policy="zero-cost", coding=Coding("python3 -m unittest -k nothing".split())))
+        self.assertIn(ADD_A_TEST, worker.requests[1].context)
 
     def test_with_one_model_everything_stays_as_it_was(self):
         with self.app(self.named("a", CodeWorker(WRONG, WRONG, FIX))) as app:

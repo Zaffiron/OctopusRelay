@@ -27,7 +27,9 @@ Reply with one JSON object only, with exactly these keys:
 "summary": what you changed and why
 "unresolved": a list of open problems, or []
 Build the real thing, with no stand-ins such as fixed results or empty functions. Name what you could not do in "unresolved".
-Prefer small edits to whole files. Write short code without decoration or long comments: a long answer is cut off. Do not edit a file whose content you were not shown.
+Prefer small edits to whole files. Write short code without decoration or long comments: a long answer is cut off.
+A file that the task names and that is not among the files of the repository does not exist yet: create it. Never edit a
+file that is among them if you were not shown its content.
 If the repository has tests, add tests for new behaviour that the check command will find. If the user starts the result
 as a program, at least one test starts it the same way, enters what a user would enter, and looks at what comes out, up to
 the end of the program. Never include passwords, keys or other secrets.

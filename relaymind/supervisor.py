@@ -124,7 +124,7 @@ def as_one_task(proposal, goal):
     tasks = proposal["tasks"]
     objective = "Do all of this as one change: " + " ".join(f"({n}) {t['objective']}" for n, t in enumerate(tasks, 1))
     acceptance = " ".join(f"({n}) {t['acceptance']}" for n, t in enumerate(tasks, 1))
-    if len(tasks) < 2 or not SMALL.search(goal) or len(objective.encode()) > MAX_OBJECTIVE_BYTES or not _note(acceptance):
+    if len(tasks) < 2 or not SMALL.search(goal) or len(objective.encode()) > 2 * MAX_OBJECTIVE_BYTES or not _note(acceptance):
         return proposal
     return {**proposal, "tasks": [{"objective": objective, "acceptance": acceptance, "depends_on": [], "independent_of": []}],
             "rationale": f"Relay joined {len(tasks)} steps into one, because the goal is small. {proposal['rationale']}"}

@@ -1,5 +1,6 @@
 import fcntl
 import json
+import re
 import shlex
 import subprocess
 import uuid
@@ -48,6 +49,9 @@ CHECK_RESULTS = {
                "or a test that enters the same thing for ever, and give each loop in a test a limit. ",
     "memory": "The check used too much memory. ",
 }
+NO_TESTS = re.compile(rb"NO TESTS RAN|Ran 0 tests|no tests ran")
+ADD_A_TEST = ("The check found no test, and that is all that is wrong so far. Add a new file for it, such as test_result.py in the main "
+              "folder, with tests that start the result, enter something and look at what comes out. ")
 HINT = "The person in charge says this about the task: "
 
 
@@ -720,8 +724,9 @@ class Controller:
                WHERE attempts.task=? AND attempts.status IN ('INVALID_CHANGE','CHECK_FAILED','REVIEW_REJECTED','CONFLICT')
                ORDER BY attempts.id DESC LIMIT ?""", (task["id"], STUCK_AFTER)).fetchall()
         for row in sorted(rows, key=lambda row: row["id"] != shown):
+            advice = ADD_A_TEST if NO_TESTS.search(row["output"]) else CHECK_RESULTS.get(row["status"], "")
             problem = as_feedback(json.loads(row["review"])) if row["status"] == "passed" else \
-                f"Result: {row['status']}. {CHECK_RESULTS.get(row['status'], '')}Details, or the end of the check's output:\n" \
+                f"Result: {row['status']}. {advice}Details, or the end of the check's output:\n" \
                 + row["output"].decode(errors="replace")
             context.reject(problem, None if shown and row["id"] <= shown else row["body"].decode(errors="replace"))
 
