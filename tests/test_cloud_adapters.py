@@ -17,7 +17,7 @@ from relaymind.changes import CODE_MESSAGE, CODE_SCHEMA
 from relaymind.cloud_adapters import OVERHEAD, RejectRedirects, retry_after
 from relaymind.cloud_config import load_cloud_routes
 from relaymind.controller import controller
-from relaymind.providers import ProviderError, Request
+from relaymind.providers import ProviderError, Request, RouteSafetyError
 from relaymind.goal import GOAL_MESSAGE, GOAL_SCHEMA, LIST_MESSAGE, LIST_SCHEMA
 from relaymind.review import REVIEW_MESSAGE, REVIEW_SCHEMA
 from relaymind.supervisor import PLAN_SCHEMA
@@ -26,7 +26,7 @@ from relaymind.supervisor import PLAN_SCHEMA
 def route_review(provider):
     entry = {
         "provider": provider, "account": "reviewed-test-account",
-        "model": "example-groq" if provider == "groq" else "example/text:free",
+        "model": {"groq": "example-groq", "requesty": "google/gemma-4-31b-it"}.get(provider, "example/text:free"),
         "pricing": {"reference": "test pricing evidence", "valid_until": 4_000_000_000,
                     "provider_enforced_free_only": True},
         "privacy": {"reference": "test privacy review", "valid_until": 4_000_000_000,
@@ -56,7 +56,8 @@ class CloudAdapterTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
                         "commit", "--allow-empty", "-qm", "base"], cwd=self.repo, check=True)
-        credentials = patch.dict(os.environ, {"GROQ_API_KEY": "test-groq", "OPENROUTER_API_KEY": "test-or"})
+        credentials = patch.dict(os.environ, {"GROQ_API_KEY": "test-groq", "OPENROUTER_API_KEY": "test-or",
+                                              "REQUESTY_API_KEY": "test-rq", "VAAYA_API_KEY": "test-va"})
         credentials.start()
         self.addCleanup(credentials.stop)
         self.groq = route_review("groq")
@@ -230,6 +231,64 @@ class CloudAdapterTests(unittest.TestCase):
                         {"model": "big:120b-cloud"}, {"model": "http://example.org"}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.routes(self.local(**changes))
+
+    def answer(self, route, model=None, left="38200", **changes):
+        """An answer as Requesty and Vaaya describe it: the first names the cost, the second what is left for free."""
+        headers = Message()
+        if left:
+            headers["x-vaaya-free-tokens-left"] = left
+        reply = self.complete(model or route.model, content="{}", **changes)
+        return FakeResponse(json.loads(reply.read()), headers)
+
+    def test_requesty_and_vaaya_requests(self):
+        for provider, url, key in (("requesty", "https://router.requesty.ai/v1/chat/completions", "test-rq"),
+                                   ("vaaya", "https://vaaya.ai/api/llm/v1/chat/completions", "test-va")):
+            route, = self.routes(route_review(provider))
+            with self.subTest(provider), patch("urllib.request.OpenerDirector.open", return_value=self.answer(route)) as send:
+                self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", "code")).output, b"{}")
+                sent = send.call_args.args[0]
+                payload = json.loads(sent.data)
+                self.assertEqual((sent.full_url, sent.get_header("Authorization")), (url, f"Bearer {key}"))
+                self.assertEqual((payload["model"], payload["max_tokens"]), (route.model, 128))
+                self.assertEqual(payload["response_format"], {"type": "json_object"})
+                self.assertNotIn("max_completion_tokens", payload)
+
+    def test_requesty_and_vaaya_answers_need_proof_that_they_were_free(self):
+        requesty, vaaya = self.routes(route_review("requesty"), route_review("vaaya"))
+        for route, changes in ((requesty, {"cost": .01}), (requesty, {"cost": None}), (requesty, {"model": "google/other"}),
+                               (vaaya, {"left": None}), (vaaya, {"model": "example/other:free"}), (vaaya, {"model": 5})):
+            with self.subTest(route.provider, **changes), \
+                    patch("urllib.request.OpenerDirector.open", return_value=self.answer(route, **changes)), \
+                    self.assertRaises(RouteSafetyError):
+                route.adapter.invoke(route.model, Request("task", "public", "code"))
+        # Vaaya may name a free model as the company behind it does.
+        with patch("urllib.request.OpenerDirector.open", return_value=self.answer(vaaya, model="maker/Text")):
+            self.assertEqual(vaaya.adapter.invoke(vaaya.model, Request("task", "public", "code")).output, b"{}")
+
+    def test_requesty_and_vaaya_accept_free_models_only_and_one_route_each(self):
+        for provider, models in (("requesty", ("openai/gpt-4o-mini", "policy/free", "nvidia/nemotron-3-ultra-550b-a55b")),
+                                 ("vaaya", ("vaaya/free", "vaaya/best", "vaaya/x:free", "deepseek/deepseek-v4.1-flash"))):
+            for model in models:
+                with self.subTest(model), self.assertRaisesRegex(ValueError, "Unsupported"):
+                    self.routes({**route_review(provider), "model": model})
+        vaaya = route_review("vaaya")
+        with self.assertRaisesRegex(ValueError, "one Vaaya route"):
+            self.routes(vaaya, {**vaaya, "model": "example/other:free"})
+
+    def test_a_daily_limit_without_a_time_does_not_stop_requesty_or_vaaya_for_good(self):
+        for provider in ("requesty", "vaaya"):
+            route, = self.routes(route_review(provider))
+            for wait, expected in ((None, 600), ("60", 60)):
+                headers = Message()
+                if wait:
+                    headers["Retry-After"] = wait
+                error = HTTPError(route.adapter.url, 429, "", headers, io.BytesIO(b""))
+                with self.subTest(provider, wait=wait), patch("urllib.request.OpenerDirector.open", side_effect=error), \
+                        self.assertRaises(ProviderError) as caught:
+                    route.adapter.invoke(route.model, Request("task", "public", "code"))
+                self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, expected))
+        groq, = self.routes(self.groq)
+        self.assertIsNone(groq.adapter._retry_delay(Message(), 100))
 
     def test_two_groq_models_but_one_openrouter_model(self):
         self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)

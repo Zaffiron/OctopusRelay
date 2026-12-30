@@ -13,7 +13,7 @@ from .changes import CODE_MESSAGE, CODE_SCHEMA
 from .goal import GOAL_MESSAGE, GOAL_SCHEMA, LIST_MESSAGE, LIST_SCHEMA
 from .local_server import LocalOpener
 from .providers import ProviderError, Result, RouteSafetyError
-from .review import REVIEW_MESSAGE, REVIEW_SCHEMA
+from .review import REVIEW_MESSAGE, REVIEW_SCHEMA, model_name
 from .supervisor import PLAN_MESSAGE, PLAN_SCHEMA
 
 MAX_RESPONSE_BYTES = 1_048_576
@@ -67,6 +67,8 @@ class ChatAdapter:
     completion_limit_field = "max_completion_tokens"
     # The HTTP status and error code by which a service says that the model's JSON was wrong or cut off.
     invalid_answer = None
+    # The seconds to wait after a 429 without a time. With None, the route stops until someone looks at it.
+    unnamed_wait = None
     timeouts = {"work": 30, "plan": 30, "list": 60, **TIMEOUT_SECONDS}
 
     def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit,
@@ -88,7 +90,8 @@ class ChatAdapter:
         }
 
     def _retry_delay(self, headers, now):
-        return retry_after(headers.get("Retry-After"), now) if headers else None
+        delay = retry_after(headers.get("Retry-After"), now) if headers else None
+        return self.unnamed_wait if delay is None else delay
 
     def _is_invalid_answer(self, error):
         if not self.invalid_answer or error.code != self.invalid_answer[0]:
@@ -101,7 +104,7 @@ class ChatAdapter:
     def _options(self):
         return {}
 
-    def _check_response(self, payload):
+    def _check_response(self, payload, headers):
         if payload.get("model") != self._model:
             raise RouteSafetyError()
 
@@ -136,7 +139,7 @@ class ChatAdapter:
         try:
             with self._opener.open(http_request, timeout=self.timeouts[request.kind]) as response:
                 delay = self._retry_delay(response.headers, time.time())
-                body = response.read(MAX_RESPONSE_BYTES + 1)
+                headers, body = response.headers, response.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as error:
             try:
                 if structured and self._is_invalid_answer(error):
@@ -165,7 +168,7 @@ class ChatAdapter:
             code = error.get("code") if isinstance(error, dict) else None
             raise ProviderError(code if type(code) is int and 400 <= code < 600 else 502,
                                 retry_after=delay)
-        self._check_response(payload)
+        self._check_response(payload, headers)
         try:
             choice = payload["choices"][0]
             if choice["finish_reason"] not in ("stop", "length"):
@@ -187,6 +190,19 @@ class ChatAdapter:
 class GroqAdapter(ChatAdapter):
     url = "https://api.groq.com/openai/v1/chat/completions"
     invalid_answer = (400, "json_validate_failed")
+
+
+def require_zero_cost(payload):
+    """Quarantine unexpected, unparseable or missing cost evidence."""
+    usage = payload.get("usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    if cost is not None:
+        try:
+            if Decimal(str(cost)) == 0:
+                return
+        except InvalidOperation:
+            pass
+    raise RouteSafetyError()
 
 
 class OpenRouterAdapter(ChatAdapter):
@@ -222,18 +238,34 @@ class OpenRouterAdapter(ChatAdapter):
             },
         }
 
-    def _check_response(self, payload):
-        super()._check_response(payload)
-        usage = payload.get("usage")
-        cost = usage.get("cost") if isinstance(usage, dict) else None
-        if cost is not None:
-            try:
-                if Decimal(str(cost)) == 0:
-                    return
-            except InvalidOperation:
-                pass
-        # Quarantine unexpected, unparseable or missing cost evidence.
-        raise RouteSafetyError()
+    def _check_response(self, payload, headers):
+        super()._check_response(payload, headers)
+        require_zero_cost(payload)
+
+
+class RequestyAdapter(ChatAdapter):
+    url = "https://router.requesty.ai/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 600  # Its daily limit does not say when it ends.
+
+    def _check_response(self, payload, headers):
+        super()._check_response(payload, headers)
+        require_zero_cost(payload)
+
+
+class VaayaAdapter(ChatAdapter):
+    url = "https://vaaya.ai/api/llm/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 600  # Its daily limit says when it ends only in a sentence for people.
+
+    def _check_response(self, payload, headers):
+        # It does not document under which name it reports a free model, so only the model itself has to match.
+        name = payload.get("model")
+        if not isinstance(name, str) or model_name(name) != model_name(self._model):
+            raise RouteSafetyError()
+        # An account can be set to go on with bought credit under the same model name. Only free answers have this header.
+        if not headers.get("x-vaaya-free-tokens-left"):
+            raise RouteSafetyError()
 
 
 class LocalAdapter(ChatAdapter):

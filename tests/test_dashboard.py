@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
+from relaymind.cloud_config import KEY_NAMES
 from relaymind.controller import controller
 from relaymind.dashboard import Dashboard, ask_running, open_app, provider_list, stop_running
 from relaymind.folders import _as_shown, browse, open_folder
@@ -214,7 +215,7 @@ class AppCase(DashboardCase):
         keys = patch.dict(os.environ)
         keys.start()
         self.addCleanup(keys.stop)
-        for name in ("GROQ_API_KEY", "OPENROUTER_API_KEY"):
+        for name in KEY_NAMES.values():
             os.environ.pop(name, None)
 
     def begin(self, *folders):
