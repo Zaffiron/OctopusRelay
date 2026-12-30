@@ -13,7 +13,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -27,6 +29,7 @@ from .repository import inside_windows
 from .runner import run_project
 
 EVENTS_SHOWN = 100
+STOP_SECONDS = 15
 CHANGES_SHOWN = 400_000
 MAX_BODY_BYTES = 1_048_576  # Pasted answers can be long.
 WEB = Path(__file__).with_name("web")
@@ -163,6 +166,10 @@ class Runs:
                     self.errors[pid] = error
                 return
 
+    def busy(self):
+        with self.lock:
+            return list(self.again)
+
     def state(self, pid):
         with self.lock:
             return {"running": pid in self.again, "error": self.errors.get(pid)}
@@ -179,6 +186,7 @@ class Dashboard(ThreadingHTTPServer):
         self.runs = {}
         self.key = secrets.token_urlsafe(24)
         self.codes = set()
+        self.stopping = False
 
     @property
     def address(self):
@@ -206,6 +214,27 @@ class Dashboard(ThreadingHTTPServer):
             raise ValueError("Unknown folder")
         return self.folders[number]
 
+    def stop(self):
+        """End after this answer. Return the runs that are under way, but not those that the person paused."""
+        with self.changing:
+            running = [(number, pid) for number, runs in self.runs.items() for pid in runs.busy()]
+        found = []
+        for number, pid in running:
+            with self.view(number) as app:
+                if not app.project(pid)["paused"]:
+                    found.append([str(self.folder(number)), pid])
+        self.stopping = True
+        return {"runs": found}
+
+    def go_on(self, runs):
+        """Start what ran before a restart."""
+        numbers = {str(folder): number for number, folder in enumerate(self.folders)}
+        for folder, pid in runs:
+            try:
+                self.runs_in(numbers[folder]).start(pid)
+            except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
+                print(f"Project {pid} in {folder} did not start again: {error}", flush=True)
+
     def view(self, number, routes=()):
         return controller(self.folder(number), routes=routes, lease=False)
 
@@ -228,6 +257,8 @@ class Dashboard(ThreadingHTTPServer):
             return {"code": self.new_code()}
         if not self.settings:
             return None
+        if (method, path) == ("POST", "/api/stop"):
+            return self.stop()
         if (method, path) == ("GET", "/api/browse"):
             return browse(query.get("path", [""])[0])
         if (method, path) == ("POST", "/api/folders/choose") and has_folder_window():
@@ -397,6 +428,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as error:
             return self._send(500, {"error": str(error) or type(error).__name__})
         self._send(200 if found is not None else 404, found if found is not None else {"error": "Not found"})
+        if self.server.stopping:
+            self.wfile.flush()
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
 
     def _send(self, status, data):
         self._reply(status, "application/json", json.dumps(data, allow_nan=False).encode())
@@ -422,6 +456,7 @@ def serve(server, message):
         print(message, flush=True)
         try:
             server.serve_forever()
+            print("Octopus Relay was started again in another window. This one is done.")
         except KeyboardInterrupt:
             print("Stopped. Unfinished tasks continue with the next run.", file=sys.stderr)
 
@@ -438,27 +473,39 @@ def show_page(port, code):
     return webbrowser.open(f"http://127.0.0.1:{port}/#once={code}")
 
 
-def code_from_running(settings):
-    """Ask a dashboard that is already open for a new code. Return (port, code), or None if there is none."""
+def ask_running(settings, path):
+    """Send a request to the dashboard that was started last. Return its answer, or None if there is none."""
     running = settings.running()
     if not running:
         return None
-    request = HttpRequest(f"http://127.0.0.1:{running['port']}/api/code", data=b"{}",
-                          headers={"Authorization": f"Bearer {running['key']}"})
     try:
+        request = HttpRequest(f"http://127.0.0.1:{running['port']}/api/{path}", data=b"{}",
+                              headers={"Authorization": f"Bearer {running['key']}"})
         with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
-            return running["port"], json.loads(response.read(MAX_BODY_BYTES))["code"]
-    except (OSError, ValueError, KeyError, TypeError):
+            return json.loads(response.read(MAX_BODY_BYTES))
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
         return None
 
 
+def stop_running(settings, *, patience=STOP_SECONDS):
+    """Stop a dashboard that is already open. Return its runs as [folder, project], to go on with them."""
+    if not ask_running(settings, "code"):
+        return []
+    print("Octopus Relay is already running. Restarting it...", flush=True)
+    stopped = ask_running(settings, "stop")
+    deadline = time.monotonic() + (patience if stopped else 0)  # Earlier versions cannot be stopped from here.
+    told = False
+    while ask_running(settings, "code"):
+        if not told and time.monotonic() >= deadline:
+            print("Please close its window. This one goes on by itself then.", flush=True)
+            told = True
+        time.sleep(.2)
+    return stopped["runs"] if stopped else []
+
+
 def open_app(settings, *, port, parallel, show=show_page):
-    """What a double-click does: start the dashboard and open it, or show the one that is already running."""
-    if already := code_from_running(settings):
-        print("Octopus Relay is already running in another window. Opening its page again...", flush=True)
-        if not show(*already):
-            raise ValueError("The browser did not open by itself. The other window shows the address")
-        return
+    """What a double-click does: start the dashboard and open it. One that is already running is replaced."""
+    runs = stop_running(settings)
     folders = [folder for folder in settings.folders() if folder.is_dir()]
     options = {"settings": settings, "parallel": parallel}
     try:
@@ -466,6 +513,7 @@ def open_app(settings, *, port, parallel, show=show_page):
     except OSError:  # Another program uses this port.
         server = Dashboard(folders, settings.routes, port=0, **options)
     settings.started(server.server_port, server.key)
+    server.go_on(runs)
 
     def show_and_tell(code):
         # One text in one piece, because the other thread prints too.
