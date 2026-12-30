@@ -115,6 +115,11 @@ class ChatAdapter:
         except (OSError, HTTPException):
             return False
 
+    def _refusal(self, error):
+        """The ProviderError for an answer with an HTTP error."""
+        delay = BUSY_SECONDS if self._is_busy(error) else self._retry_delay(error.headers, time.time())
+        return ProviderError(error.code, retry_after=delay)
+
     def _options(self):
         return {}
 
@@ -159,8 +164,7 @@ class ChatAdapter:
                 if structured and self._is_invalid_answer(error):
                     # The model's fault, not the request's: count it as an answer, so retries end.
                     return Result(b"")
-                delay = BUSY_SECONDS if self._is_busy(error) else self._retry_delay(error.headers, time.time())
-                raise ProviderError(error.code, retry_after=delay) from None
+                raise self._refusal(error) from None
             finally:
                 error.close()
         except (OSError, HTTPException):
@@ -301,8 +305,21 @@ class VaayaAdapter(ChatAdapter):
 class GeminiAdapter(ChatAdapter):
     url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
     completion_limit_field = "max_tokens"
-    unnamed_wait = 600  # Its documentation promises no time with a refusal, and the daily limit is small.
+    unnamed_wait = 600  # For the daily limit, which is small.
     timeouts = dict.fromkeys(ChatAdapter.timeouts, 600)  # Its models think before each answer.
+
+    def _refusal(self, error):
+        try:
+            text = error.read(MAX_RESPONSE_BYTES)
+        except (OSError, HTTPException):
+            text = b""
+        if error.code == 400 and b"valid API key" in text:
+            return ProviderError(401)  # Otherwise a wrong key would look like a fault of the request.
+        # The time is in the text and not in a header. It is rounded down.
+        wait = re.search(rb'"retryDelay":\s*"(\d{1,6})(?:\.\d+)?s"', text)
+        if error.code == 429 and wait and b"PerDay" not in text:
+            return ProviderError(429, retry_after=int(wait[1]) + 1)
+        return super()._refusal(error)
 
     def _check_response(self, payload, headers):
         require_same_model(payload, self._model)

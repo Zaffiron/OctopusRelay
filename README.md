@@ -295,6 +295,9 @@ the setting `json_schema`: with `json_object` it solved 3, and 1 answer was in t
 every review that was answered but one, where the text of the exercise could be read in two ways. It is clearer now, and the model then judged it right. The page now chooses `json_object` for new services with this model. If you added it earlier,
 choose Change, then More settings, and set "Form of its answers" to "Only asked for". OpenRouter's free GLM model answered nothing but 429.
 
+On 2026-12-30 with Google's free plan and the same exercises: `gemini-helium` and `gemini-4-hydrogen` solved 6 of 6 code exercises,
+and `gemini-3.5-flash-lite` 5 of 6. All three gave the right verdict in all 6 reviews.
+
 ### Several tasks at the same time
 
 `run` and `resume` work on up to two independent tasks at a time. `--parallel N` sets another
@@ -472,8 +475,13 @@ Replace them only after verifying the actual route. To configure Groq, use
   them](https://aistudio.google.com/docs/terms), except in the European Economic Area, Switzerland and the United Kingdom. So approve it for public projects
   only. You have to be 18, and use it as a developer and not as a consumer. Never link billing to its project: from then on, requests
   cost money, and Google reports no cost that Relay could check. Google shows your limits only [in your account](https://aistudio.google.com/rate-limit), and they
-  can be as low as 20 requests a day for one model. Each model has its own, so you can add several. When it refuses, Relay asks again after 10 minutes unless told
-  a time. Some projects must first be verified with a phone. Until then Google refuses the key. It was not tried live, because no key exists.
+  can be as low as 20 requests a day for one model. Each model has its own, so you can add several. When it refuses, Relay
+  waits for the time that Google names, and 10 minutes at the daily limit. Some projects must first be verified with a phone. Until then Google refuses the key.
+- Google Gemini was tried live on 2026-12-30. Its refusals name the limit that was reached and "Free Tier", so you can see there that the account is
+  free. `gemini-3.1-flash-lite` took 15 requests a minute. All models were often overloaded (error 503) for a moment. `gemini-helium` and
+  `gemini-4-hydrogen` solved every exercise of the [comparison](#compare-the-ai-models), so one can write and the other review. An answer took from a few
+  seconds to almost three minutes. `gemini-3.5-flash-lite` usually needs about 3 seconds, and suits as a third model.
+  A project with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` alone went from the plan to an accepted change. The daily limit was not reached.
 - [Z.ai](https://docs.z.ai/guides/overview/pricing) is for `open` projects only. Accepted are `glm-4.7-flash` and `glm-4.5-flash`, the text models that
   its price list calls free. Terms read on 2026-12-30: it does not train on API requests, except to prevent abuse, keep the service safe or handle
   feedback. It does not promise not to sell data. It publishes no limits for the free models and reports no cost, so put no credit

@@ -338,10 +338,17 @@ class CloudAdapterTests(unittest.TestCase):
         with patch("urllib.request.OpenerDirector.open", return_value=self.complete("gemini-4-carbon", content="{}")), \
                 self.assertRaises(RouteSafetyError):
             route.adapter.invoke(route.model, Request("task", "public", "code"))
-        error = HTTPError(route.adapter.url, 429, "", Message(), io.BytesIO(b"[]"))
-        with patch("urllib.request.OpenerDirector.open", side_effect=error), self.assertRaises(ProviderError) as caught:
-            route.adapter.invoke(route.model, Request("task", "public", "code"))
-        self.assertEqual(caught.exception.retry_after, 600)
+        # Shortened from real refusals, except for the daily one.
+        quota = '[{"error": {"code": 429, "details": [{"violations": [{"quotaId": "GenerateRequests%s-FreeTier"}]}, {"retryDelay": "29s"}]}}]'
+        for code, text, expected in ((429, "[]", (429, 600)), (429, quota % "PerMinutePerProjectPerModel", (429, 30)),
+                                     (429, quota % "PerDayPerProjectPerModel", (429, 600)),
+                                     (400, '[{"error": {"code": 400, "message": "Please pass a valid API key"}}]', (401, None)),
+                                     (400, '[{"error": {"code": 400, "message": "Something else"}}]', (400, 600))):
+            error = HTTPError(route.adapter.url, code, "", Message(), io.BytesIO(text.encode()))
+            with self.subTest(text), patch("urllib.request.OpenerDirector.open", side_effect=error), \
+                    self.assertRaises(ProviderError) as caught:
+                route.adapter.invoke(route.model, Request("task", "public", "code"))
+            self.assertEqual((caught.exception.status, caught.exception.retry_after), expected)
         for model in ("gemini-4-carbon", "gemini-4-neon", "gemini-3.1-pro-preview", "gemini-flash-latest"):
             with self.subTest(model), self.assertRaisesRegex(ValueError, "Unsupported"):
                 self.routes({**entry, "model": model})
