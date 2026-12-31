@@ -17,7 +17,7 @@ class AccountCheckTests(unittest.TestCase):
         current = {provider["id"] for provider in PROVIDERS if provider["status"] == "current"}
         self.assertEqual(current, set(KEY_NAMES) | {"local", "browser", "derouter"})
         proposed = {provider["id"] for provider in PROVIDERS if provider["status"].startswith("proposed")}
-        self.assertEqual(proposed, {"axforge", "aionlabs", "gonkabroker", "tryflama"})
+        self.assertEqual(proposed, set())
 
     def test_every_provider_has_sources_methods_checks_and_sharing_notes(self):
         for provider in PROVIDERS:
@@ -55,7 +55,8 @@ class AccountCheckTests(unittest.TestCase):
     def test_provider_selection_and_unknown_provider(self):
         self.assertEqual([provider["id"] for provider in selected("current")], [
             "groq", "openrouter", "requesty", "vaaya", "munito", "gemini", "zai", "kilo", "zro", "local",
-            "dlnew", "cloudflare", "orcarouter", "opentyphoon", "runcrate", "flopmesh", "derouter", "browser"])
+            "dlnew", "cloudflare", "orcarouter", "opentyphoon", "runcrate", "flopmesh", "derouter",
+            "axforge", "aionlabs", "gonkabroker", "browser"])
         self.assertEqual([provider["id"] for provider in selected(provider_id="munito")], ["munito"])
         with self.assertRaisesRegex(ValueError, "Unknown provider"):
             selected(provider_id="does-not-exist")
@@ -66,10 +67,10 @@ class AccountCheckTests(unittest.TestCase):
             cwd=ROOT, check=True, capture_output=True, text=True,
         )
         data = json.loads(run("--json", "--current").stdout)
-        self.assertEqual(len(data["providers"]), 18)
+        self.assertEqual(len(data["providers"]), 21)
         self.assertIn("advice", data)
         self.assertIn("Account:", run("--provider", "munito").stdout)
-        self.assertIn("gonkabroker", run("--methods", "--proposed").stdout)
+        self.assertIn("gonkabroker", run("--methods").stdout)
         with self.assertRaises(subprocess.CalledProcessError):
             run("--provider", "does-not-exist")
         with self.assertRaises(subprocess.CalledProcessError):

@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from email.message import Message
 from http.client import IncompleteRead
 from pathlib import Path
@@ -35,7 +36,10 @@ def route_review(provider):
                   "opentyphoon": "typhoon-v2.5-30b-a3b-instruct",
                   "runcrate": "deepseek-ai/DeepSeek-V4.1-Flash",
                   "flopmesh": "qwen/qwen3-14b",
-                  "derouter": "coder3101/gemma-4-31B-it-heretic-TEE"}.get(provider, "example/text:free"),
+                  "derouter": "coder3101/gemma-4-31B-it-heretic-TEE",
+                  "axforge": "qwen3.8-27b",
+                  "aionlabs": "aion-labs/aion-3.5",
+                  "gonkabroker": "MiniMaxAI/MiniMax-M2.7"}.get(provider, "example/text:free"),
         "pricing": {"reference": "test pricing evidence", "valid_until": 4_000_000_000,
                     "provider_enforced_free_only": True},
         "privacy": {"reference": "test privacy review", "valid_until": 4_000_000_000,
@@ -72,7 +76,9 @@ class CloudAdapterTests(unittest.TestCase):
                                               "MUNITO_API_KEY": "test-mu", "KILO_API_KEY": "test-ki", "ZRO_API_KEY": "test-zro",
                                               "DL_API_KEY": "test-dl", "CLOUDFLARE_API_TOKEN": "test-cf",
                                               "ORCAROUTER_API_KEY": "test-orca", "OPENTYPHOON_API_KEY": "test-ty",
-                                              "RUNCRATE_API_KEY": "test-rc", "FLOPMESH_KEY": "test-flop"})
+                                              "RUNCRATE_API_KEY": "test-rc", "FLOPMESH_KEY": "test-flop",
+                                              "AXFORGE_API_KEY": "test-ax", "AIONLABS_API_KEY": "test-aion",
+                                              "GONKABROKER_API_KEY": "test-gonka"})
         credentials.start()
         self.addCleanup(credentials.stop)
         self.groq = route_review("groq")
@@ -744,3 +750,126 @@ class CloudAdapterTests(unittest.TestCase):
                 self.assertRaises(ProviderError) as caught:
             orca.adapter.invoke(orca.model, Request("task", "public", "code"))
         self.assertEqual(caught.exception.status, 400)
+
+    def test_second_group_keyed_providers_requests(self):
+        expected = {
+            "axforge": ("https://api.axforge.ai/v1/chat/completions", "test-ax"),
+            "aionlabs": ("https://api.aionlabs.ai/v1/chat/completions", "test-aion"),
+            "gonkabroker": ("https://proxy.gonkabroker.com/v1/chat/completions", "test-gonka"),
+        }
+        for provider, (url, key) in expected.items():
+            route, = self.routes(route_review(provider))
+            with self.subTest(provider), patch("urllib.request.OpenerDirector.open",
+                                               return_value=self.complete(route.model, content="{}")) as send:
+                result = route.adapter.invoke(route.model, Request("task", "public", "code"))
+                sent = send.call_args.args[0]
+                payload = json.loads(sent.data)
+                self.assertEqual((result.output, sent.full_url, sent.get_header("Authorization")),
+                                 (b"{}", url, f"Bearer {key}"))
+                self.assertEqual((payload["model"], payload["max_tokens"]), (route.model, 128))
+                self.assertNotIn("max_completion_tokens", payload)
+                if provider in ("axforge", "gonkabroker"):
+                    self.assertEqual(payload["response_format"], {"type": "json_object"})
+                else:
+                    self.assertNotIn("response_format", payload)
+                if provider == "aionlabs":
+                    self.assertEqual(payload.get("reasoning_effort"), "low")
+
+    def test_aionlabs_rp_model_and_gonka_glm_options(self):
+        aion, = self.routes({**route_review("aionlabs"), "model": "aion-labs/aion-rp-llama-3.1-8b"})
+        with patch("urllib.request.OpenerDirector.open",
+                   return_value=self.complete(aion.model, content="{}")) as send:
+            aion.adapter.invoke(aion.model, Request("task", "public", "code"))
+        self.assertNotIn("reasoning_effort", json.loads(send.call_args.args[0].data))
+        gonka, = self.routes({**route_review("gonkabroker"), "model": "zai-org/GLM-5.3-Flash"})
+        with patch("urllib.request.OpenerDirector.open",
+                   return_value=self.complete(gonka.model, content="{}")) as send:
+            gonka.adapter.invoke(gonka.model, Request("task", "public", "code"))
+        self.assertEqual(json.loads(send.call_args.args[0].data).get("reasoning_effort"), "low")
+
+    def test_second_group_checks_model_identity_and_zero_cost(self):
+        aliases = {
+            "axforge": "Qwen/Qwen3.8-27B",
+            "aionlabs": "Aion-Labs/Aion-3.5",
+            "gonkabroker": "minimaxai/minimax-m2.7",
+        }
+        for provider, alias in aliases.items():
+            route, = self.routes(route_review(provider))
+            with self.subTest(provider):
+                with patch("urllib.request.OpenerDirector.open",
+                           return_value=self.complete(alias, content="{}")):
+                    self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", "code")).output, b"{}")
+                with patch("urllib.request.OpenerDirector.open",
+                           return_value=self.complete("maker/other", content="{}")), self.assertRaises(RouteSafetyError):
+                    route.adapter.invoke(route.model, Request("task", "public", "code"))
+        for provider in aliases:
+            route, = self.routes(route_review(provider))
+            with self.subTest(provider, cost=0.01), \
+                    patch("urllib.request.OpenerDirector.open",
+                          return_value=self.complete(route.model, cost=0.01, content="{}")), \
+                    self.assertRaises(RouteSafetyError):
+                route.adapter.invoke(route.model, Request("task", "public", "code"))
+
+    def test_second_group_accepts_free_models_only_and_one_shared_route_each(self):
+        wrong = {
+            "axforge": ("ace-step-1.5-xl", "qwen3-embedding-0.6b", "xev", "Qwen/Qwen3.8-27B"),
+            "aionlabs": ("aion-labs/aion-4.0", "aion-3.5", "google/gemini-4-neon"),
+            "gonkabroker": ("BAAI/bge-m3", "MiniMaxAI/MiniMax-M2.6", "claude-sonnet-5"),
+        }
+        for provider, models in wrong.items():
+            entry = route_review(provider)
+            for model in models:
+                with self.subTest(provider=provider, model=model), self.assertRaisesRegex(ValueError, "Unsupported"):
+                    self.routes({**entry, "model": model})
+        for provider, model, message in (
+                ("axforge", "deepseek-v4.1-flash", "one AxForge route"),
+                ("aionlabs", "aion-labs/aion-3.5-mini", "one Aion Labs route"),
+                ("gonkabroker", "zai-org/GLM-5.3-Flash", "one Gonka Broker route")):
+            entry = route_review(provider)
+            with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, message):
+                self.routes(entry, {**entry, "model": model})
+
+    def test_second_group_refusals(self):
+        for provider, code, header, body, expected in (
+                ("axforge", 429, None, b"", (429, 60)),
+                ("axforge", 429, "7", b"", (429, 7)),
+                ("aionlabs", 429, None, b"", (429, 600)),
+                ("aionlabs", 429, "20", b"", (429, 20)),
+                ("gonkabroker", 429, "12", b"", (429, 12)),
+                ("gonkabroker", 429, None, b'{"error":{"type":"rate_limit_error","message":"slow down"}}', (429, 60)),
+                ):
+            route, = self.routes(route_review(provider))
+            headers = Message()
+            if header:
+                headers["Retry-After"] = header
+            error = HTTPError(route.adapter.url, code, "", headers, io.BytesIO(body))
+            with self.subTest(provider=provider, header=header, body=body), \
+                    patch("urllib.request.OpenerDirector.open", side_effect=error), \
+                    self.assertRaises(ProviderError) as caught:
+                route.adapter.invoke(route.model, Request("task", "public", "code"))
+            self.assertEqual((caught.exception.status, caught.exception.retry_after), expected)
+        axforge, = self.routes(route_review("axforge"))
+        quota = HTTPError(axforge.adapter.url, 402, "", Message(),
+                          io.BytesIO(b'{"error":{"code":"insufficient_quota"}}'))
+        with patch("urllib.request.OpenerDirector.open", side_effect=quota), \
+                self.assertRaises(ProviderError) as caught:
+            axforge.adapter.invoke(axforge.model, Request("task", "public", "code"))
+        self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, 30 * 86400))
+        gonka, = self.routes(route_review("gonkabroker"))
+        fixed = datetime(2026, 12, 15, 12, tzinfo=timezone.utc).timestamp()
+        exhausted = HTTPError(gonka.adapter.url, 429, "", Message(), io.BytesIO(
+            b'{"error":{"type":"insufficient_quota","code":"insufficient_quota",'
+            b'"message":"Balance exhausted. Top up to continue"}}'))
+        with patch("relaymind.cloud_adapters.time.time", return_value=fixed), \
+                patch("urllib.request.OpenerDirector.open", side_effect=exhausted), \
+                self.assertRaises(ProviderError) as caught:
+            gonka.adapter.invoke(gonka.model, Request("task", "public", "code"))
+        self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, 17 * 86400 - 12 * 3600))
+        spending = HTTPError(gonka.adapter.url, 429, "", Message(), io.BytesIO(
+            b'{"error":{"type":"insufficient_quota","code":"insufficient_quota",'
+            b'"message":"API key spending limit reached. Resets 2026-12-17 00:00 UTC."}}'))
+        with patch("relaymind.cloud_adapters.time.time", return_value=fixed), \
+                patch("urllib.request.OpenerDirector.open", side_effect=spending), \
+                self.assertRaises(ProviderError) as caught:
+            gonka.adapter.invoke(gonka.model, Request("task", "public", "code"))
+        self.assertEqual((caught.exception.status, caught.exception.retry_after), (429, 129600))

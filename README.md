@@ -539,8 +539,7 @@ downstream provider or endpoint slug. The operator verifies availability,
 provider-enforced free-only billing, quotas and applicable privacy terms, and
 records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
-bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY`, `MUNITO_API_KEY`, `GEMINI_API_KEY`, `ZAI_API_KEY`, `KILO_API_KEY`, `ZRO_API_KEY`, `DL_API_KEY`, `CLOUDFLARE_API_TOKEN`, `ORCAROUTER_API_KEY`, `OPENTYPHOON_API_KEY`, `RUNCRATE_API_KEY` and `FLOPMESH_KEY`, scoped to
-`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `api.eu.munito.ai`, `generativelanguage.googleapis.com`, `api.z.ai`, `ai-gateway.kilo.ai`, `zro.moonmath.ai`, `api.dl.new`, `api.cloudflare.com`, `api.orcarouter.ai`, `api.opentyphoon.ai`, `api.runcrate.ai` and `flopmesh.com` respectively. `CLOUDFLARE_API_KEY`, `CLOUDFLARE_AUTH_TOKEN`, `DLNEW_API_KEY` and `FLOPMESH_API_KEY` are also accepted. deRouter's free messages need no key.
+`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `api.eu.munito.ai`, `generativelanguage.googleapis.com`, `api.z.ai`, `ai-gateway.kilo.ai`, `zro.moonmath.ai`, `api.dl.new`, `api.cloudflare.com`, `api.orcarouter.ai`, `api.opentyphoon.ai`, `api.runcrate.ai`, `flopmesh.com`, `api.axforge.ai`, `api.aionlabs.ai`, `proxy.gonkabroker.com` respectively. `CLOUDFLARE_API_KEY`, `CLOUDFLARE_AUTH_TOKEN`, `DLNEW_API_KEY` and `FLOPMESH_API_KEY` are also accepted. deRouter's free messages need no key.
 
 The following example deliberately uses placeholders and expired reviews.
 Replace them only after verifying the actual route. To configure Groq, use
@@ -581,9 +580,9 @@ A service can always be used for the levels below its own too. You decide at eac
 
 | Tier | What their terms say | Services |
 | --- | --- | --- |
-| Private (`private`) | no sale, no training | Groq, OpenRouter, Requesty, Vaaya, Munito, dl.new, OrcaRouter, models on your computer |
+| Private (`private`) | no sale, no training | Groq, OpenRouter, Requesty, Vaaya, Munito, dl.new, OrcaRouter, AxForge, Aion Labs, models on your computer |
 | Public, never sold (`public`) | no sale, but may train | Google Gemini, OpenTyphoon |
-| Public, may be sold (`open`) | no promise about sale | Z.ai, Kilo, Zro, Runcrate, FLOPMesh, deRouter, Cloudflare Workers AI |
+| Public, may be sold (`open`) | no promise about sale | Z.ai, Kilo, Zro, Runcrate, FLOPMesh, deRouter, Cloudflare Workers AI, Gonka Broker |
 
 #### Private
 
@@ -645,6 +644,31 @@ A service can always be used for the levels below its own too. You decide at eac
   free tier has 50 requests a day and per-minute limits; an account that never topped up also has a small undocumented per-request prompt
   cap, returned as a 400 `err_free_prompt_cap`, so keep prompts short. Relay asks for the inline cost with `X-OrcaRouter-Include-Cost` and
   rejects any answer whose cost is absent or not zero. Only one OrcaRouter route is allowed. No live request was tried.
+- [AxForge](https://axforge.ai/free-llm-api/) is OpenAI-compatible at `https://api.axforge.ai/v1/chat/completions`, with an `AXFORGE_API_KEY`.
+  Accepted are its ten free chat models: `qwen3.8-27b`, `deepseek-v4.1-flash`, `glm-5.3-flash`, `mimo-v2.6-flash`,
+  `qwen3.8-flash-next`, `qwen4-35b-a3b`, `gemma-4-26b-a4b`, `inkling-2-mini`, `nemotron-3.5-lightning` and `phi-4`.
+  Terms, privacy policy and trust pages read on 2026-12-31: every new account gets 3M serverless tokens every 30 days after a
+  card check that charges nothing, and one card unlocks the allowance once in 12 months. It is prepaid: there is no automatic
+  top-up, and requests stop with 402 `insufficient_quota` when the allowance and balance are used up. So keep no balance there;
+  Relay reports the 402 as a 30-day wait. No sale, no training, and prompts and completions are processed in memory in the EU
+  (Stockholm and Málaga), never written to disk, logs or backups. A model server may keep recent prompts and answers in memory
+  per account until overwritten or its nightly restart (05:00–08:15 UTC). Token counts and timestamps are kept for billing, with
+  operational metadata for 90 days. It reports no cost. Free accounts run one call at a time, share eight seats per model and
+  may make 120 calls a minute per key; answers may be up to 65,536 tokens. Relay supports `json_object` and `json_schema`, and
+  asks again after a minute or a `Retry-After` when the API refuses. Only one AxForge route is allowed because the 3M tokens are
+  shared across models. No live request was tried.
+- [Aion Labs](https://www.aionlabs.ai/pricing/) is OpenAI-compatible at `https://api.aionlabs.ai/v1/chat/completions`, with an
+  `AIONLABS_API_KEY` from its dashboard. Accepted are `aion-labs/aion-3.5`, `aion-labs/aion-3.5-mini`, `aion-labs/aion-3.0`,
+  `aion-labs/aion-3.0-mini`, `aion-labs/aion-2.0` and `aion-labs/aion-rp-llama-3.1-8b`. Terms, privacy policy and rate limits
+  read on 2026-12-31: the free tier gives 20,000 tokens a day and 20,000 a minute, with 15 requests a minute; all six models share
+  them. Activate it with a card verification that never charges, one card per account. Wait for the daily renewal or add credit;
+  any top-up removes the daily token cap and switches to prepaid billing, so keep no credit there. No sale, no training, and
+  prompts and completions are not stored; usage metadata is recorded, technical logs are kept up to 12 months. The company is
+  Deep Forge sp. z o.o. in Poland, with some providers outside the EEA, mainly the United States, under DPF or standard contractual
+  clauses. It reports no cost. Its API reference lists no `response_format`, so Relay omits it and asks reasoning models for low
+  effort; `aion-rp-llama-3.1-8b` has no reasoning. Non-streaming calls time out at the edge after 120 seconds, and the generation
+  may still finish and be billed, so keep answers short. A 429 without a time waits 10 minutes. Only one Aion Labs route is allowed.
+  No live request was tried.
 - A model on your own computer needs no account or key. Start any server that speaks the
   OpenAI chat protocol, such as llama.cpp's `llama-server` or Ollama, and add a route with
   `"provider": "local"`, its `port`, and the model name that the server reports. Requests go only to
@@ -715,6 +739,19 @@ A service can always be used for the levels below its own too. You decide at eac
   cost from `usage.cost` or `x-derouter-cost-usd` and checks `x-derouter-model`. Relay's route quota uses the daily 10-message window;
   the 6-a-minute provider limit is left to one request at a time and the provider's 429. Only one deRouter route per account is allowed.
   No live request was tried.
+- [Gonka Broker](https://gonkabroker.com/free-llm-api/) is OpenAI-compatible at `https://proxy.gonkabroker.com/v1/chat/completions`, with a
+  `gnk-prx-` key (`GONKABROKER_API_KEY`). Every account gets at least 1M free tokens a month, renewed at 00:00 UTC on the 1st of
+  each calendar month; cheaper models yield more than 1M. It needs a verified mobile phone number with an SMS code, one free tier per
+  number, and no card. Accepted are its three chat models, `MiniMaxAI/MiniMax-M2.7`,
+  `deepseek-ai/DeepSeek-V4-Flash-0731` and `zai-org/GLM-5.3-Flash`; the BGE-M3 embedding model is excluded. Terms and privacy policy
+  read on 2026-12-31: the broker does not log or store prompts and completions, but forwards requests to nodes of the decentralized
+  Gonka network and disclaims control over their behavior; it makes no sale promise for inference data. Usage metadata and phone
+  verification data are shared with providers including Twilio, and data may be processed in the United States. So it is `open`.
+  Free tokens are spent before a paid balance; if you top up, paid usage takes over automatically after them, so keep no balance and
+  leave auto top-up off. It reports no cost. A 429 `insufficient_quota` names its reset time or means the balance is exhausted, in
+  which case Relay waits for the next month; `rate_limit_error` uses `Retry-After` or waits a minute. Relay asks GLM-5.3-Flash to
+  think at low effort. Its free per-key requests-per-minute limit is not published, so Relay uses 5 a minute. Only one Gonka Broker
+  route per account is allowed. No live request was tried.
 
 ### Settings of a route
 
