@@ -22,3 +22,13 @@ In the final report, say which search you ran, whether you reused, extended or c
 - `RelayMind_Design_v1.1.docx` is the design. Its invariants on accepted work, secrets, privacy and zero cost bind every change.
 - Tests mock provider responses. Do not call live providers from tests.
 - `zcd symbol` reads JavaScript only. Use `zcd grep`, `zcd show <file>#<name>` and `zcd context --file <file>` for Python.
+
+## Local verification and optional GitHub Actions
+
+Run the repository's existing applicable tests, builds, lint, type checks, evidence checks, and other required validation in the local checkout or agent execution environment. Local results are authoritative for the checks actually executed; preserve all existing acceptance requirements.
+
+GitHub-hosted Actions are optional and must not be triggered or rerun without the owner's explicit authorization. An absent, skipped, cancelled, quota-blocked or runner-unavailable hosted check is not an executed test failure or an independent merge blocker. Do not repeatedly flag it as unfinished work or attempt to resolve billing or CI configuration merely to obtain a green badge.
+
+Report the commands executed and their actual outcomes in the PR or handoff. Distinguish passed checks, actual failures (including failures from a hosted run that did execute), and requirements that could not be executed. Never claim an unexecuted check passed or ignore an actual regression. If essential verification is unavailable, report the specific missing test and reason once, rather than requiring GitHub Actions itself.
+
+Keep `zcd verify` and `python3 -m unittest` mandatory as already specified. Test supported Python versions 3.10, 3.12 and 3.14 where available; record any compatibility runs not performed.

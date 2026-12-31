@@ -911,8 +911,10 @@ The project configuration runs each affected Python test file with
 `python3 -m unittest`. Run the full discovery suite before opening a PR.
 Environment-dependent tests skip when their prerequisite is absent (Tailscale is
 mocked in phone tests, the folder-window test patches the WSL check, and the
-sandbox suite skips without bubblewrap). GitHub Actions runs the suite on Linux
-for Python 3.10, 3.12 and 3.14.
+sandbox suite skips without bubblewrap). Run the applicable tests directly in
+your development or agent environment and report the results. GitHub Actions is
+optional and manual-only; when explicitly requested, it repeats the suite on
+Linux for Python 3.10, 3.12 and 3.14.
 
 To run the real browser checks on Windows, install Playwright once and point the
 fixture at an installed Chromium browser:
