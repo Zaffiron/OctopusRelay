@@ -13,7 +13,19 @@ from relaymind.browser_adapter import BrowserAdapter, browser_config, call_worke
 from relaymind.browser_worker import Refused, ask, browser_options, profile_lock
 from relaymind.cloud_config import routes_from
 from relaymind.providers import ProviderError, Request, RouteSafetyError, policy_rejection
-from tests.test_cloud_adapters import route_review
+
+
+def route_review(provider):
+    return {
+        "provider": provider, "account": "reviewed-test-account", "model": "example/text:free",
+        "pricing": {"reference": "test pricing evidence", "valid_until": 4_000_000_000,
+                    "provider_enforced_free_only": True},
+        "privacy": {"reference": "test privacy review", "valid_until": 4_000_000_000,
+                    "no_sale": True, "automation_allowed": True, "approved_classification": "public"},
+        "token_limits": {"prompt": 4096, "completion": 128},
+        "quotas": {"requests": {"limit": 10, "window_seconds": 60},
+                   "tokens": {"limit": 100_000, "window_seconds": 60}},
+    }
 
 
 def config():
@@ -134,6 +146,96 @@ class BrowserWorkerTests(unittest.TestCase):
             finally:
                 browser.close()
 
+
+    @unittest.skipUnless(os.environ.get("OCTOPUS_RELAY_TEST_CHROMIUM"),
+                         "Set OCTOPUS_RELAY_TEST_CHROMIUM to test in a real browser")
+    def test_real_browser_streaming_refusals_and_events(self):
+        from playwright.sync_api import sync_playwright
+
+        def html(body):
+            return f"""<!doctype html><div id="free">Free</div>
+            <div id="model">Example Free</div><textarea id="composer"></textarea>
+            <button id="send">Send</button><div id="replies"></div><script>{body}</script>"""
+
+        stream = html("""
+          let chunk = 0, timer;
+          document.querySelector('#send').onclick = () => {
+            document.querySelector('#replies').innerHTML =
+              '<div id="busy">Thinking</div><div id="answer">chunk 0</div>';
+            timer = setInterval(() => {
+              chunk += 1;
+              document.querySelector('#answer').textContent = 'chunk ' + chunk;
+              if (chunk === 5) {
+                clearInterval(timer);
+                document.querySelector('#busy').remove();
+                document.querySelector('#replies').insertAdjacentHTML('beforeend', '<div id="complete">Finished</div>');
+              }
+            }, 250);
+          };""")
+        paid_later = html("""
+          document.querySelector('#send').onclick = () => {
+            document.querySelector('#replies').innerHTML =
+              '<div id="busy">Thinking</div><div id="answer">partial</div>';
+            setTimeout(() => document.querySelector('#replies').insertAdjacentHTML('beforeend', '<div id="paid">Upgrade</div>'), 300);
+          };""")
+        expired_later = html("""
+          document.querySelector('#send').onclick = () => {
+            document.querySelector('#replies').innerHTML =
+              '<div id="busy">Thinking</div><div id="answer">partial</div>';
+            setTimeout(() => document.querySelector('#replies').insertAdjacentHTML('beforeend', '<div id="blocked">Sign in</div>'), 300);
+          };""")
+        wrong_model = html("""document.querySelector('#model').textContent = 'Paid Model';""")
+        quota_wall = html("""document.querySelector('#replies').insertAdjacentHTML('afterbegin', '<div id="quota">Quota reached</div>');""")
+        alert_page = html("""document.querySelector('#send').onclick = () => alert('unexpected');""")
+        popup_page = html("""document.querySelector('#send').onclick = () => window.open('about:blank', '_blank');""")
+        recipe = config()
+        recipe["selectors"] = {key: "#" + key for key in recipe["selectors"]}
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=os.environ["OCTOPUS_RELAY_TEST_CHROMIUM"])
+            try:
+                def make(body):
+                    context = browser.new_context()
+                    page = context.new_page()
+                    context.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html", body=body))
+                    return context, page
+
+                context, page = make(stream)
+                self.assertEqual(ask(page, recipe, "test prompt"), "chunk 5")
+                context.close()
+
+                for body, status, safety in ((paid_later, 402, True), (expired_later, 403, False),
+                                             (wrong_model, 403, True), (quota_wall, 429, False)):
+                    with self.subTest(body=body):
+                        context, page = make(body)
+                        with self.assertRaises(Refused) as raised:
+                            ask(page, recipe, "test prompt")
+                        self.assertEqual((raised.exception.status, raised.exception.safety), (status, safety))
+                        context.close()
+
+                context, page = make(alert_page)
+                alerts = {"dialog": False, "popup": False}
+                page.on("dialog", lambda dialog: (alerts.__setitem__("dialog", True), dialog.dismiss()))
+                with self.assertRaises(Refused) as raised:
+                    ask(page, recipe, "test prompt", alerts=alerts)
+                self.assertEqual((raised.exception.status, raised.exception.safety), (403, True))
+                context.close()
+
+                context, page = make(popup_page)
+                alerts = {"dialog": False, "popup": False}
+
+                def on_page(new_page):
+                    if new_page is not page:
+                        alerts["popup"] = True
+                        new_page.close()
+
+                context.on("page", on_page)
+                with self.assertRaises(Refused) as raised:
+                    ask(page, recipe, "test prompt", alerts=alerts, context=context)
+                self.assertEqual((raised.exception.status, raised.exception.safety), (403, True))
+                context.close()
+            finally:
+                browser.close()
 
     def invoke_page(self, page):
         return ask(page, config(), "test prompt", clock=lambda: page.now, sleep=page.sleep, alerts=page.alerts)
