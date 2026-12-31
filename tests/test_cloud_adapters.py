@@ -634,7 +634,7 @@ class CloudAdapterTests(unittest.TestCase):
                     self.assertRaises(RouteSafetyError):
                 orca.adapter.invoke(orca.model, Request("task", "public", "code"))
 
-    def test_runcrate_and_derouter_need_zero_cost_evidence(self):
+    def test_runcrate_requires_zero_cost_and_derouter_accepts_anonymous_shadow_cost(self):
         runcrate, = self.routes(route_review("runcrate"))
         paid_headers = Message()
         paid_headers["X-LLM-Cost"] = "0.01"
@@ -649,15 +649,26 @@ class CloudAdapterTests(unittest.TestCase):
         derouter, = self.routes(route_review("derouter"))
         bad_model_headers = Message()
         bad_model_headers["x-derouter-model"] = "other/model"
-        bad_model_headers["x-derouter-cost-usd"] = "0"
-        for response in (
-                FakeResponse({"model": derouter.model, "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
-                              "usage": {"total_tokens": 12, "cost": 0}}, bad_model_headers),
-                FakeResponse({"model": derouter.model, "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
-                              "usage": {"total_tokens": 12}})):
-            with self.subTest("derouter"), patch("urllib.request.OpenerDirector.open", return_value=response), \
-                    self.assertRaises(RouteSafetyError):
-                derouter.adapter.invoke(derouter.model, Request("task", "public", "code"))
+        with patch("urllib.request.OpenerDirector.open",
+                   return_value=FakeResponse({"model": derouter.model,
+                                              "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                                              "usage": {"total_tokens": 12, "cost": 0}}, bad_model_headers)), \
+                self.assertRaises(RouteSafetyError):
+            derouter.adapter.invoke(derouter.model, Request("task", "public", "code"))
+        for usage in ({"total_tokens": 12, "cost": 0.00003361}, {"total_tokens": 12}):
+            with self.subTest("derouter", usage=usage), \
+                    patch("urllib.request.OpenerDirector.open",
+                          return_value=FakeResponse({"model": derouter.model,
+                                                     "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                                                     "usage": usage})):
+                self.assertEqual(derouter.adapter.invoke(
+                    derouter.model, Request("task", "public", "code")).output, b"{}")
+        with patch("urllib.request.OpenerDirector.open",
+                   return_value=FakeResponse({"model": "other/model",
+                                              "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                                              "usage": {"total_tokens": 12}})), \
+                self.assertRaises(RouteSafetyError):
+            derouter.adapter.invoke(derouter.model, Request("task", "public", "code"))
 
     def test_new_providers_accept_free_models_only_and_one_shared_route_each(self):
         wrong = {

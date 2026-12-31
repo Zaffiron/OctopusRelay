@@ -212,7 +212,7 @@ Only checks stated in the provider reviews in this repository or the open provid
 - Confirmed checks:
   - Anonymous free messages need no Authorization header and no key.
   - 10 messages a day per IP address and 6 a minute, sharing a daily budget that resets 00:00 UTC.
-  - Only default model coder3101/gemma-4-31B-it-heretic-TEE; Relay checks x-derouter-model and zero cost.
+  - Only default model coder3101/gemma-4-31B-it-heretic-TEE; Relay checks x-derouter-model and accepts the reported shadow cost because anonymous requests carry no key or payment information.
 - Shared machines: Same-building/shared-NAT collaborators share the same outbound IP and therefore the 10-a-day anonymous budget. There is no per-person key to separate them.
 - Sources: https://derouter.app/docs (reviewed 2026-12-30)
 

@@ -526,7 +526,9 @@ class DeRouterAdapter(ChatAdapter):
         answered = headers.get("x-derouter-model") if headers is not None else None
         if answered is not None and (not isinstance(answered, str) or model_name(answered) != model_name(self._model)):
             raise RouteSafetyError()
-        require_zero_cost_evidence(payload, headers, usage_fields=("cost", "cost_usd"), header="x-derouter-cost-usd")
+        # Exception: anonymous deRouter messages send no key and no payment information,
+        # so the nonzero shadow cost reported in usage.cost / x-derouter-cost-usd cannot
+        # charge this account. Keep the exact-model check, but do not require zero cost.
 
 
 class AxForgeAdapter(ChatAdapter):

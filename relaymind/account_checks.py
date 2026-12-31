@@ -319,7 +319,7 @@ PROVIDERS = (
         "checks": (
             "Anonymous free messages need no Authorization header and no key.",
             "10 messages a day per IP address and 6 a minute, sharing a daily budget that resets 00:00 UTC.",
-            "Only default model coder3101/gemma-4-31B-it-heretic-TEE; Relay checks x-derouter-model and zero cost.",
+            "Only default model coder3101/gemma-4-31B-it-heretic-TEE; Relay checks x-derouter-model and accepts the reported shadow cost because anonymous requests carry no key or payment information.",
         ),
         "shared_machine": "Same-building/shared-NAT collaborators share the same outbound IP and therefore the 10-a-day anonymous budget. There is no per-person key to separate them.",
         "sources": ("https://derouter.app/docs",),

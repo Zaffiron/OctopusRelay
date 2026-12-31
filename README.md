@@ -735,10 +735,12 @@ A service can always be used for the levels below its own too. You decide at eac
   deRouter's and no web search. Terms and docs read on 2026-12-30: 10 messages a day per IP address and 6 a minute, at most 1,024 answer
   tokens, from a shared daily budget that resets 00:00 UTC. It omits `Authorization` so a saved key cannot spend credit. The supplier
   sees the whole message and answer, and deRouter does not promise not to sell, so it is `open`. A 429 `rate_limited` carries
-  `Retry-After`; anonymous quota refusals were observed in the docs without a time, for which Relay waits 10 minutes. Relay requires zero
-  cost from `usage.cost` or `x-derouter-cost-usd` and checks `x-derouter-model`. Relay's route quota uses the daily 10-message window;
-  the 6-a-minute provider limit is left to one request at a time and the provider's 429. Only one deRouter route per account is allowed.
-  No live request was tried.
+  `Retry-After`; anonymous quota refusals were observed in the docs without a time, for which Relay waits 10 minutes. Relay checks
+  `x-derouter-model`. deRouter reports a nonzero shadow cost (`usage.cost` or `x-derouter-cost-usd`) even for anonymous messages; Relay
+  accepts it for deRouter only because the anonymous request carries no key, account or payment information that could be charged. Relay's
+  route quota uses the daily 10-message window; the 6-a-minute provider limit is left to one request at a time and the provider's 429.
+  Only one deRouter route per account is allowed. A live anonymous request was tried on 2026-12-31: HTTP 200, correct model, nonzero
+  shadow cost accepted.
 - [Gonka Broker](https://gonkabroker.com/free-llm-api/) is OpenAI-compatible at `https://proxy.gonkabroker.com/v1/chat/completions`, with a
   `gnk-prx-` key (`GONKABROKER_API_KEY`). Every account gets at least 1M free tokens a month, renewed at 00:00 UTC on the 1st of
   each calendar month; cheaper models yield more than 1M. It needs a verified mobile phone number with an SMS code, one free tier per
