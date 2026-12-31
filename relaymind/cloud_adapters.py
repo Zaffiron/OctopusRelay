@@ -46,6 +46,14 @@ TIMEOUT_SECONDS = {"code": 180, "review": 180, "goal": 180, "try": 180}
 FENCED = re.compile(r"\A\s*```(?:json)?\s*\n(\{.*\})\s*```\s*\Z", re.DOTALL)
 # OpenRouter's longest limit is one day. A later reset time is not credible.
 MAX_RESET_SECONDS = 2 * 86400
+# A provider may name a daily or monthly reset in an error message.
+MAX_MONTH_SECONDS = 32 * 86400
+
+
+def _start_of_next_month_delay(now):
+    at = datetime.fromtimestamp(now, timezone.utc)
+    year, month = (at.year + 1, 1) if at.month == 12 else (at.year, at.month + 1)
+    return max(0, datetime(year, month, 1, tzinfo=timezone.utc).timestamp() - now)
 
 
 class RejectRedirects(HTTPRedirectHandler):
@@ -75,6 +83,7 @@ class ChatAdapter:
     unnamed_wait = None
     busy = b""
     requires_key = True
+    structured_output = True
     timeouts = {"work": 30, "plan": 30, "list": 60, **TIMEOUT_SECONDS}
 
     def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit,
@@ -150,7 +159,7 @@ class ChatAdapter:
             self.completion_limit_field: self._completion_token_limit,
             **self._options(),
         }
-        if structured:
+        if structured and self.structured_output:
             payload["response_format"] = response_format(request.kind, self._plan_format)
         headers = {"Content-Type": "application/json", "Accept": "application/json",
                    # Cloudflare, in front of Groq, refuses urllib's default agent with a 403.
@@ -518,6 +527,84 @@ class DeRouterAdapter(ChatAdapter):
         if answered is not None and (not isinstance(answered, str) or model_name(answered) != model_name(self._model)):
             raise RouteSafetyError()
         require_zero_cost_evidence(payload, headers, usage_fields=("cost", "cost_usd"), header="x-derouter-cost-usd")
+
+
+class AxForgeAdapter(ChatAdapter):
+    url = "https://api.axforge.ai/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 60  # 120 calls a minute per key; a busy model or a free seat asks for a short pause.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 600)
+
+    def _refusal(self, error):
+        # 402 insufficient_quota means the 30-day free allowance is used up.
+        return ProviderError(429, retry_after=30 * 86400) if error.code == 402 else super()._refusal(error)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        reject_nonzero_cost(payload, headers)
+
+
+class AionLabsAdapter(ChatAdapter):
+    url = "https://api.aionlabs.ai/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 600  # Its daily token limit names no reset time.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 120)  # Non-streaming calls time out at the edge after 120 seconds.
+    structured_output = False  # Its API reference lists no response_format parameter.
+
+    def _options(self):
+        # Its reasoning models think by default, which can spend the whole small daily allowance.
+        return {} if self._model == "aion-labs/aion-rp-llama-3.1-8b" else {"reasoning_effort": "low"}
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        reject_nonzero_cost(payload, headers)
+
+
+class GonkaBrokerAdapter(ChatAdapter):
+    url = "https://proxy.gonkabroker.com/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 60  # Its per-key rate limit is requests per minute.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 600)
+
+    def _options(self):
+        # GLM-5.3-Flash thinks by default and bills thinking as output; its lowest depth saves the free grant.
+        return {"reasoning_effort": "low"} if self._model == "zai-org/GLM-5.3-Flash" else {}
+
+    def _refusal(self, error):
+        if error.code == 429:
+            now = time.time()
+            header_delay = retry_after(error.headers.get("Retry-After"), now) if error.headers else None
+            if header_delay is not None:
+                return ProviderError(429, retry_after=header_delay)
+            try:
+                text = error.read(MAX_RESPONSE_BYTES)
+            except (OSError, HTTPException):
+                text = b""
+            try:
+                details = json.loads(text).get("error", {})
+            except (ValueError, RecursionError, AttributeError):
+                details = {}
+            if isinstance(details, dict):
+                code = details.get("code") or details.get("type")
+                message = details.get("message") if isinstance(details.get("message"), str) else ""
+                if code == "insufficient_quota":
+                    match = re.search(r"Resets (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC", message)
+                    if match:
+                        try:
+                            when = datetime.strptime(match[1], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+                            delay = when.timestamp() - now
+                            if 0 < delay <= MAX_MONTH_SECONDS:
+                                return ProviderError(429, retry_after=delay)
+                        except (ValueError, OverflowError):
+                            pass
+                    # Balance exhausted: the monthly free grant renews on the 1st at 00:00 UTC.
+                    return ProviderError(429, retry_after=_start_of_next_month_delay(now))
+            return ProviderError(429, retry_after=self.unnamed_wait)
+        return super()._refusal(error)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        reject_nonzero_cost(payload, headers)
 
 
 class LocalAdapter(ChatAdapter):

@@ -395,6 +395,8 @@ const TIERS = [
     ["munito", "Munito", "https://console.munito.ai/keys", "in Europe, needs a phone number"],
     ["dlnew", "dl.new", "https://dl.new/keys", "free plan, GitHub sign-in"],
     ["orcarouter", "OrcaRouter", "https://www.orcarouter.ai/console", "50 requests a day"],
+    ["axforge", "AxForge", "https://console.axforge.ai/keys", "3M tokens every 30 days; card check, nothing charged"],
+    ["aionlabs", "Aion Labs", "https://www.aionlabs.ai/app/api-keys/", "20,000 tokens a day; card check, nothing charged"],
     ["local", "A model on this computer", "", "nothing leaves it"]] },
   { level: "public", name: "Public, never sold", about: "They promise not to sell your data, but may train on it.", services: [
     ["gemini", "Google Gemini", "https://aistudio.google.com/api-keys"],
@@ -404,7 +406,8 @@ const TIERS = [
     ["runcrate", "Runcrate", "https://www.runcrate.ai/dashboard/api-keys", "needs a GitHub account that is 30 days old"],
     ["flopmesh", "FLOPMesh", "https://flopmesh.com/v1", "testnet; prompts leave public traces"],
     ["derouter", "deRouter", "https://derouter.app", "no key; 10 messages a day, default model only"],
-    ["cloudflare", "Cloudflare Workers AI", "https://dash.cloudflare.com/profile/api-tokens", "open only until inference privacy terms are verified; use the account ID as the account; 10,000 neurons a day"]] },
+    ["cloudflare", "Cloudflare Workers AI", "https://dash.cloudflare.com/profile/api-tokens", "open only until inference privacy terms are verified; use the account ID as the account; 10,000 neurons a day"],
+    ["gonkabroker", "Gonka Broker", "https://app.gonkabroker.com/signup", "1M+ tokens a month; needs a phone number"]] },
 ];
 
 function quotaRow(name, quota) {
@@ -760,10 +763,10 @@ function newProject() {
 const LOOSE_FORMAT = /gpt-oss-120b/;
 // These name JSON answers for their free models, and do not say that they enforce the exact form for them.
 const LOOSE_SERVICES = ["requesty", "vaaya", "zai", "kilo", "zro", "dlnew", "cloudflare", "orcarouter", "opentyphoon",
-  "runcrate", "flopmesh", "derouter"];
+  "runcrate", "flopmesh", "derouter", "aionlabs", "gonkabroker"];
 // These do not promise that they never sell data, so they get only projects that the person opened to such services.
 const MAY_SELL = TIERS.find(tier => tier.level === "open").services.map(([id]) => id);
-const DAY = 86400, WEEK = 7 * DAY, REVIEW_DAYS = 90;
+const DAY = 86400, WEEK = 7 * DAY, MONTH = 30 * DAY, REVIEW_DAYS = 90;
 /** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
 const ROOM = { requests: 20, tokens: 150000, context: 20000, prompt: 6000, completion: 10000 };
 const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 },
@@ -789,10 +792,17 @@ const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, comp
   // 30 requests a minute on free testnet GPUs whose answers can be slow.
   flopmesh: { requests: 25, tokens: 5000000, context: 30000, prompt: 10000, completion: 16000 },
   // 10 anonymous messages a day and 6 a minute, at most 1,024 tokens per answer.
-  derouter: { requests: 10, tokens: 50000, context: 12000, prompt: 6000, completion: 1024 } };
+  derouter: { requests: 10, tokens: 50000, context: 12000, prompt: 6000, completion: 1024 },
+  // 3M free tokens every 30 days across ten chat models, 120 calls a minute and one call at a time.
+  axforge: { requests: 120, tokens: 2900000, context: 40000, prompt: 14000, completion: 16000 },
+  // 20,000 tokens a day and a minute, and 15 requests a minute, shared by all six models.
+  aionlabs: { requests: 15, tokens: 20000, context: 20000, prompt: 6000, completion: 8000 },
+  // At least 1M free tokens a month shared by three chat models; its free per-key rate limit is not published.
+  gonkabroker: { requests: 5, tokens: 1000000, context: 40000, prompt: 14000, completion: 16000 } };
 // The free allowance window of each service, where it is not one minute for requests and one day for tokens.
 // deRouter's daily 10-message window is enforced here; its 6-a-minute limit is left to one request at a time and the provider's 429.
-const SPANS = { dlnew: { tokens: WEEK }, orcarouter: { requests: DAY }, runcrate: { tokens: WEEK }, derouter: { requests: DAY } };
+const SPANS = { dlnew: { tokens: WEEK }, orcarouter: { requests: DAY }, runcrate: { tokens: WEEK }, derouter: { requests: DAY },
+  axforge: { tokens: MONTH }, gonkabroker: { tokens: 31 * DAY } };
 /** Groq's free plan lets Qwen write 1,000 tokens a minute, so an answer may not be longer. That is enough for a review. */
 const ONLY_REVIEWS = v => v.provider === "groq" && /^qwen\//.test(v.model.trim());
 const REVIEWER = { ...ROOM, completion: 1000 };
@@ -851,10 +861,12 @@ function editService(entry, replaces) {
       "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/google/gemma-4-26b-a4b-it", "@cf/openai/gpt-oss-120b",
       "deepseek/deepseek-v4.1-flash-1214-free", "z-ai/glm-5.3-flash-free", "typhoon-v2.5-30b-a3b-instruct", "typhoon-v2.1-12b-instruct",
       "deepseek-ai/DeepSeek-V4.1-Flash", "zai-org/GLM-5.3-Flash", "zai-org/GLM-5.3", "Qwen/Qwen3.8-Flash", "qwen/qwen3-14b",
-      "coder3101/gemma-4-31B-it-heretic-TEE"],
+      "coder3101/gemma-4-31B-it-heretic-TEE", "qwen3.8-27b", "aion-labs/aion-3.5", "aion-labs/aion-3.5-mini",
+      "MiniMaxAI/MiniMax-M2.7"],
       help: "The exact name that the service uses. On OpenRouter, Vaaya and Kilo it has to end in :free. OrcaRouter free models end in -free. Accepted are only google/gemma-4-31b-it on Requesty, "
         + "deepseek-ai/deepseek-v4.1-flash-1214 on Munito, deepseek-v4.1-flash on Zro, glm-4.7-flash and glm-4.5-flash on Z.ai, dl.new's deepseek/deepseek-v4.1-flash-1214, "
-        + "Cloudflare's free text models, OpenTyphoon's two text models, Runcrate's five free models, FLOPMesh's Qwen models, and deRouter's default model." },
+        + "Cloudflare's free text models, OpenTyphoon's two text models, Runcrate's five free models, FLOPMesh's Qwen models, deRouter's default model, "
+        + "AxForge's ten chat models, Aion Labs' six models, and Gonka Broker's three chat models." },
     { name: "endpoint", label: "OpenRouter provider", value: old.endpoint, required: true, show: v => v.provider === "openrouter",
       help: "The provider behind the model whose terms you checked, such as name/fp8." },
     { name: "port", label: "Port of the model server", type: "number", min: 1, max: 65535, value: old.port ?? 8080, required: true,
@@ -887,7 +899,7 @@ function editService(entry, replaces) {
       help: "Any short name without spaces. Use the same one for every model of a service. On Cloudflare, use the account ID." },
     { name: "requests", label: "Requests per window", type: "number", min: 1, value: quotas.requests?.limit, advanced: true, show: cloud },
     { name: "tokens", label: "Tokens per window", type: "number", min: 1, value: quotas.tokens?.limit, advanced: true, show: cloud,
-      help: "Stay below the limits that your account shows. Leave these numbers empty to use the service's default window, such as a week for dl.new and Runcrate." },
+      help: "Stay below the limits that your account shows. Leave these numbers empty to use the service's default window, such as a week for dl.new and Runcrate, or 30 days for AxForge and Gonka Broker." },
     { name: "format", label: "Form of its answers", type: "select", value: isNew ? "" : old.plan_format ?? "json_object", advanced: true,
       options: [...(isNew ? [["", "Choose for me"]] : []), ["json_schema", "Enforced by the service"], ["json_object", "Only asked for"]],
       help: "If many answers are not in the required format, try the other one." },

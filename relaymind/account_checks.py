@@ -328,7 +328,7 @@ PROVIDERS = (
     {
         "id": "axforge",
         "name": "AxForge",
-        "status": "proposed (PR #35)",
+        "status": "current",
         "tier": "private",
         "account": "AXFORGE_API_KEY; card check that charges nothing; one card unlocks the allowance once in 12 months.",
         "methods": ("card", "account-key", "billing-state"),
@@ -344,7 +344,7 @@ PROVIDERS = (
     {
         "id": "aionlabs",
         "name": "Aion Labs",
-        "status": "proposed (PR #35)",
+        "status": "current",
         "tier": "private",
         "account": "AIONLABS_API_KEY; card verification that never charges; one card per account.",
         "methods": ("card", "account-key", "billing-state"),
@@ -360,7 +360,7 @@ PROVIDERS = (
     {
         "id": "gonkabroker",
         "name": "Gonka Broker",
-        "status": "proposed (PR #35)",
+        "status": "current",
         "tier": "open",
         "account": "GONKABROKER_API_KEY from an account with a verified mobile phone number and SMS code; one free tier per number; no card.",
         "methods": ("phone", "account-key", "billing-state"),
@@ -371,22 +371,6 @@ PROVIDERS = (
         ),
         "shared_machine": "Each collaborator needs their own phone-verified Gonka account and key; do not share a phone number or leave a paid balance.",
         "sources": ("https://gonkabroker.com/free-llm-api/",),
-        "reviewed": "2026-12-31",
-    },
-    {
-        "id": "tryflama",
-        "name": "TryFlama",
-        "status": "proposed (PR #35)",
-        "tier": "open",
-        "account": "TRYFLAMA_API_KEY from /token; site and API were down during review, so terms and identity checks are unread.",
-        "methods": ("account-key",),
-        "checks": (
-            "Advertised unlimited free access to 140 models; site returned Cloudflare 1033 and API returned 503 Service Suspended on 2026-12-31.",
-            "Current terms, model list and limits could not be read; no identity check confirmed.",
-            "Relay accepts any advertised model-ID pattern and omits response_format as a conservative fallback.",
-        ),
-        "shared_machine": "Do not rely on a separate TryFlama account for isolation until its terms and account checks are re-read.",
-        "sources": ("https://ai.tryflama.com/",),
         "reviewed": "2026-12-31",
     },
     {

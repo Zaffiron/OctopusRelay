@@ -15,7 +15,7 @@ Only checks stated in the provider reviews in this repository or the open provid
 ## Confirmed methods
 
 - **Reviewed organization or account ownership** (1): groq
-- **Account API key / account ownership** (18): groq, openrouter, requesty, vaaya, munito, zai, kilo, zro, dlnew, cloudflare, orcarouter, opentyphoon, runcrate, flopmesh, axforge, aionlabs, gonkabroker, tryflama
+- **Account API key / account ownership** (17): groq, openrouter, requesty, vaaya, munito, zai, kilo, zro, dlnew, cloudflare, orcarouter, opentyphoon, runcrate, flopmesh, axforge, aionlabs, gonkabroker
 - **GitHub sign-in or GitHub account age** (3): vaaya, dlnew, runcrate
 - **Google account or project identity** (1): gemini
 - **Phone number or SMS verification** (3): munito, gemini, gonkabroker
@@ -216,6 +216,39 @@ Only checks stated in the provider reviews in this repository or the open provid
 - Shared machines: Same-building/shared-NAT collaborators share the same outbound IP and therefore the 10-a-day anonymous budget. There is no per-person key to separate them.
 - Sources: https://derouter.app/docs (reviewed 2026-12-30)
 
+### AxForge (`axforge`)
+
+- Status: current; tier: private
+- Account: AXFORGE_API_KEY; card check that charges nothing; one card unlocks the allowance once in 12 months.
+- Confirmed checks:
+  - Every new account gets 3M serverless tokens every 30 days after a card check that charges nothing.
+  - One card unlocks the allowance once in 12 months; prepaid with no automatic top-up.
+  - No sale/no training per reviewed terms; 402 insufficient_quota reported as a 30-day wait.
+- Shared machines: Give each collaborator their own card-verified AxForge account and key; do not reuse the same card within 12 months or share keys.
+- Sources: https://axforge.ai/free-llm-api/ (reviewed 2026-12-31)
+
+### Aion Labs (`aionlabs`)
+
+- Status: current; tier: private
+- Account: AIONLABS_API_KEY; card verification that never charges; one card per account.
+- Confirmed checks:
+  - Free tier activated with a card verification that never charges; one card per account.
+  - 20,000 tokens a day and a minute, 15 requests a minute, shared by six models.
+  - Any top-up removes the daily token cap and switches to prepaid billing.
+- Shared machines: Each collaborator needs their own card-verified Aion Labs account and key; do not share a card or top up.
+- Sources: https://www.aionlabs.ai/pricing/ (reviewed 2026-12-31)
+
+### Gonka Broker (`gonkabroker`)
+
+- Status: current; tier: open
+- Account: GONKABROKER_API_KEY from an account with a verified mobile phone number and SMS code; one free tier per number; no card.
+- Confirmed checks:
+  - Needs a verified mobile phone number with an SMS code; one free tier per number; no card.
+  - At least 1M free tokens a month, renewed 00:00 UTC on the 1st; free tokens spent before any paid balance.
+  - Three accepted chat models; embedding model excluded; broker forwards to decentralized Gonka nodes and disclaims control.
+- Shared machines: Each collaborator needs their own phone-verified Gonka account and key; do not share a phone number or leave a paid balance.
+- Sources: https://gonkabroker.com/free-llm-api/ (reviewed 2026-12-31)
+
 ### Browser workers (browser-*) (`browser`)
 
 - Status: current; tier: varies
@@ -227,49 +260,3 @@ Only checks stated in the provider reviews in this repository or the open provid
   - The owner verifies that the account cannot be charged.
 - Shared machines: On one OS user, browser profiles are shared for the same origin/browser. Give each collaborator a separate OS user or separate XDG_CONFIG_HOME/LOCALAPPDATA so they do not share a signed-in profile.
 - Sources: PR #36 README, docs/decisions/2026-12-31-browser-workers.md (reviewed 2026-12-31)
-
-## Proposed providers (open PRs)
-
-### AxForge (`axforge`)
-
-- Status: proposed (PR #35); tier: private
-- Account: AXFORGE_API_KEY; card check that charges nothing; one card unlocks the allowance once in 12 months.
-- Confirmed checks:
-  - Every new account gets 3M serverless tokens every 30 days after a card check that charges nothing.
-  - One card unlocks the allowance once in 12 months; prepaid with no automatic top-up.
-  - No sale/no training per reviewed terms; 402 insufficient_quota reported as a 30-day wait.
-- Shared machines: Give each collaborator their own card-verified AxForge account and key; do not reuse the same card within 12 months or share keys.
-- Sources: https://axforge.ai/free-llm-api/ (reviewed 2026-12-31)
-
-### Aion Labs (`aionlabs`)
-
-- Status: proposed (PR #35); tier: private
-- Account: AIONLABS_API_KEY; card verification that never charges; one card per account.
-- Confirmed checks:
-  - Free tier activated with a card verification that never charges; one card per account.
-  - 20,000 tokens a day and a minute, 15 requests a minute, shared by six models.
-  - Any top-up removes the daily token cap and switches to prepaid billing.
-- Shared machines: Each collaborator needs their own card-verified Aion Labs account and key; do not share a card or top up.
-- Sources: https://www.aionlabs.ai/pricing/ (reviewed 2026-12-31)
-
-### Gonka Broker (`gonkabroker`)
-
-- Status: proposed (PR #35); tier: open
-- Account: GONKABROKER_API_KEY from an account with a verified mobile phone number and SMS code; one free tier per number; no card.
-- Confirmed checks:
-  - Needs a verified mobile phone number with an SMS code; one free tier per number; no card.
-  - At least 1M free tokens a month, renewed 00:00 UTC on the 1st; free tokens spent before any paid balance.
-  - Three accepted chat models; embedding model excluded; broker forwards to decentralized Gonka nodes and disclaims control.
-- Shared machines: Each collaborator needs their own phone-verified Gonka account and key; do not share a phone number or leave a paid balance.
-- Sources: https://gonkabroker.com/free-llm-api/ (reviewed 2026-12-31)
-
-### TryFlama (`tryflama`)
-
-- Status: proposed (PR #35); tier: open
-- Account: TRYFLAMA_API_KEY from /token; site and API were down during review, so terms and identity checks are unread.
-- Confirmed checks:
-  - Advertised unlimited free access to 140 models; site returned Cloudflare 1033 and API returned 503 Service Suspended on 2026-12-31.
-  - Current terms, model list and limits could not be read; no identity check confirmed.
-  - Relay accepts any advertised model-ID pattern and omits response_format as a conservative fallback.
-- Shared machines: Do not rely on a separate TryFlama account for isolation until its terms and account checks are re-read.
-- Sources: https://ai.tryflama.com/ (reviewed 2026-12-31)

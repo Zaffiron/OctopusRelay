@@ -6,9 +6,10 @@ import os
 import re
 from pathlib import Path
 
-from .cloud_adapters import (CloudflareAdapter, DeRouterAdapter, DlNewAdapter, FlopMeshAdapter, GeminiAdapter, GroqAdapter,
-                             KiloAdapter, LocalAdapter, MunitoAdapter, OpenRouterAdapter, OpenTyphoonAdapter, OrcaRouterAdapter,
-                             RequestyAdapter, RuncrateAdapter, VaayaAdapter, ZaiAdapter, ZroAdapter)
+from .cloud_adapters import (AionLabsAdapter, AxForgeAdapter, CloudflareAdapter, DeRouterAdapter, DlNewAdapter, FlopMeshAdapter,
+                             GeminiAdapter, GonkaBrokerAdapter, GroqAdapter, KiloAdapter, LocalAdapter, MunitoAdapter,
+                             OpenRouterAdapter, OpenTyphoonAdapter, OrcaRouterAdapter, RequestyAdapter, RuncrateAdapter,
+                             VaayaAdapter, ZaiAdapter, ZroAdapter)
 from .providers import CLASSIFICATIONS, PolicyEvidence, Quota, Route
 from .browser_adapter import BrowserAdapter
 from .browser_worker import origin
@@ -59,6 +60,16 @@ FLOPMESH_FREE_MODELS = {"qwen/qwen2.5-14b-instruct", "qwen/qwen3-14b", "qwen/qwe
                         "qwen/qwen3-4b", "qwen/qwen3-8b"}
 # Without a key, deRouter serves anonymous free messages only with its default model.
 DEROUTER_FREE_MODELS = {"coder3101/gemma-4-31B-it-heretic-TEE"}
+# AxForge's 3M-token free allowance covers its ten free chat models.
+AXFORGE_FREE_MODELS = {"qwen3.8-27b", "deepseek-v4.1-flash", "glm-5.3-flash", "mimo-v2.6-flash",
+                       "qwen3.8-flash-next", "qwen4-35b-a3b", "gemma-4-26b-a4b", "inkling-2-mini",
+                       "nemotron-3.5-lightning", "phi-4"}
+# Aion Labs serves these six text models on one shared free daily allowance.
+AIONLABS_FREE_MODELS = {"aion-labs/aion-3.5", "aion-labs/aion-3.5-mini", "aion-labs/aion-3.0",
+                        "aion-labs/aion-3.0-mini", "aion-labs/aion-2.0", "aion-labs/aion-rp-llama-3.1-8b"}
+# Gonka Broker's monthly free grant works on its chat models, not its embedding model.
+GONKABROKER_FREE_MODELS = {"MiniMaxAI/MiniMax-M2.7", "deepseek-ai/DeepSeek-V4-Flash-0731",
+                           "zai-org/GLM-5.3-Flash"}
 # Ollama passes models with "cloud" in their tag on to its own servers, so those are not local.
 LOCAL_MODEL = re.compile(r"(?!.*cloud)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[a-z0-9_.-]+)?", re.IGNORECASE)
 OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
@@ -71,7 +82,9 @@ KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY",
              "munito": "MUNITO_API_KEY", "kilo": "KILO_API_KEY", "zro": "ZRO_API_KEY",
              "dlnew": "DL_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN",
              "orcarouter": "ORCAROUTER_API_KEY", "opentyphoon": "OPENTYPHOON_API_KEY",
-             "runcrate": "RUNCRATE_API_KEY", "flopmesh": "FLOPMESH_KEY"}
+             "runcrate": "RUNCRATE_API_KEY", "flopmesh": "FLOPMESH_KEY",
+             "axforge": "AXFORGE_API_KEY", "aionlabs": "AIONLABS_API_KEY",
+             "gonkabroker": "GONKABROKER_API_KEY"}
 # Accepted spellings when a service's documentation uses another environment variable.
 KEY_ALIASES = {"dlnew": ("DLNEW_API_KEY",),
                "cloudflare": ("CLOUDFLARE_API_KEY", "CLOUDFLARE_AUTH_TOKEN"), "flopmesh": ("FLOPMESH_API_KEY",)}
@@ -88,7 +101,8 @@ def key_names(provider):
 # These count the free requests of all models of an account together, or do not say how they count.
 SHARED_LIMIT = {"openrouter": "OpenRouter", "requesty": "Requesty", "vaaya": "Vaaya", "zai": "Z.ai",
                 "kilo": "Kilo", "zro": "Zro", "cloudflare": "Cloudflare", "orcarouter": "OrcaRouter",
-                "runcrate": "Runcrate", "flopmesh": "FLOPMesh", "derouter": "deRouter"}
+                "runcrate": "Runcrate", "flopmesh": "FLOPMesh", "derouter": "deRouter",
+                "axforge": "AxForge", "aionlabs": "Aion Labs", "gonkabroker": "Gonka Broker"}
 
 
 def _config_route(entry, key):
@@ -203,6 +217,15 @@ def _config_route(entry, key):
         options = {}
     elif provider == "derouter" and model in DEROUTER_FREE_MODELS:
         adapter_type = DeRouterAdapter
+        options = {}
+    elif provider == "axforge" and model in AXFORGE_FREE_MODELS:
+        adapter_type = AxForgeAdapter
+        options = {}
+    elif provider == "aionlabs" and model in AIONLABS_FREE_MODELS:
+        adapter_type = AionLabsAdapter
+        options = {}
+    elif provider == "gonkabroker" and model in GONKABROKER_FREE_MODELS:
+        adapter_type = GonkaBrokerAdapter
         options = {}
     elif provider == "local" and LOCAL_MODEL.fullmatch(model):
         port = entry["port"]
