@@ -1,0 +1,211 @@
+"""No live chat service is contacted; a UI shim simulates generation and refusal."""
+import copy
+import json
+import os
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+from relaymind.browser_adapter import BrowserAdapter, browser_config, call_worker
+from relaymind.browser_worker import Refused, ask, browser_options
+from relaymind.cloud_config import routes_from
+from relaymind.providers import ProviderError, Request, RouteSafetyError, policy_rejection
+from tests.test_cloud_adapters import route_review
+
+
+def config():
+    return {"url": "https://example.com/new-chat", "model_label": "Example Free",
+            "selectors": {key: key for key in ("composer", "send", "answer", "complete", "busy",
+                                               "quota", "blocked", "free", "paid", "model")},
+            "timeout_seconds": 10}
+
+
+def entry():
+    result = route_review("browser-example")
+    result["browser"] = config()
+    result["quotas"].pop("tokens")
+    return result
+
+
+class Page:
+    def __init__(self, *, quota=False, paid=False, stale=False, never_done=False, wrong_model=False):
+        self.url = config()["url"]
+        self.now = 0
+        self.sent = 0
+        self.prompt = None
+        self.quota, self.paid, self.stale = quota, paid, stale
+        self.never_done, self.wrong_model = never_done, wrong_model
+
+    def goto(self, url, **kwargs):
+        self.url = url
+
+    def locator(self, selector):
+        return Locator(self, selector)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Locator:
+    def __init__(self, page, selector):
+        self.page, self.selector = page, selector
+        self.first = self
+
+    def count(self):
+        if self.selector == "answer":
+            return int(bool(self.page.sent or self.page.stale))
+        return 1
+
+    def all(self):
+        return [self] * self.count()
+
+    def is_visible(self):
+        p = self.page
+        return {"quota": p.quota, "paid": p.paid, "blocked": False,
+                "free": True, "model": True, "composer": True, "send": True,
+                "busy": bool(p.sent and (p.now < 5 or p.never_done)),
+                "complete": bool(p.sent and p.now >= 5 and not p.never_done),
+                "answer": bool(p.sent or p.stale)}[self.selector]
+
+    def inner_text(self):
+        if self.selector == "model":
+            return "Different Model" if self.page.wrong_model else "Example Free"
+        # Long pause while reasoning, then finish. The partial answer must not be accepted.
+        return "partial" if self.page.now < 5 else "full response"
+
+    def wait_for(self, **kwargs):
+        return None
+
+    def fill(self, text, **kwargs):
+        self.page.prompt = text
+
+    def click(self, **kwargs):
+        self.page.sent += 1
+
+
+class BrowserWorkerTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("OCTOPUS_RELAY_TEST_CHROMIUM"),
+                         "Set OCTOPUS_RELAY_TEST_CHROMIUM to test in a real browser")
+    def test_real_browser_fixture(self):
+        from playwright.sync_api import sync_playwright
+        html = """<!doctype html><div id="free">Free</div><div id="model">Example Free</div>
+        <textarea id="composer"></textarea><button id="send">Send</button><div id="replies"></div>
+        <script>
+        document.querySelector("#send").onclick = () => {
+          document.querySelector("#replies").innerHTML =
+            '<div id="busy">Thinking</div><div id="answer">partial</div>';
+          setTimeout(() => {
+            document.querySelector("#answer").textContent = "the full answer";
+            document.querySelector("#busy").remove();
+            document.querySelector("#replies").insertAdjacentHTML("beforeend", '<div id="complete">Finished</div>');
+          }, 1200);
+        };
+        </script>"""
+        recipe = config()
+        recipe["selectors"] = {key: "#" + key for key in recipe["selectors"]}
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                executable_path=os.environ["OCTOPUS_RELAY_TEST_CHROMIUM"])
+            try:
+                page = browser.new_page()
+                # Serve synthetic HTML through Playwright, never through a live provider.
+                page.route("**/*", lambda route: route.fulfill(
+                    status=200, content_type="text/html", body=html))
+                self.assertEqual(ask(page, recipe, "test prompt"), "the full answer")
+            finally:
+                browser.close()
+
+
+    def invoke_page(self, page):
+        return ask(page, config(), "test prompt", clock=lambda: page.now, sleep=page.sleep)
+
+    def test_auto_prefers_brave_and_disables_gpu(self):
+        with patch("relaymind.browser_worker.find_browser", side_effect=lambda name: "/path/" + name):
+            name, engine, options = browser_options({})
+        self.assertEqual((name, engine), ("brave", "chromium"))
+        self.assertEqual(options["args"], ["--disable-gpu"])
+        self.assertTrue(options["chromium_sandbox"])
+
+    def test_edge_fallback_and_explicit_hardware_setting(self):
+        with patch("relaymind.browser_worker.find_browser", side_effect=lambda name: "/edge" if name == "edge" else None):
+            name, engine, options = browser_options({"hardware_acceleration": True})
+        self.assertEqual(name, "edge")
+        self.assertNotIn("args", options)
+        self.assertEqual(browser_options({"browser": "firefox"})[1], "firefox")
+
+    def test_complete_response_not_early_pause(self):
+        page = Page()
+        self.assertEqual(self.invoke_page(page), "full response")
+        self.assertGreaterEqual(page.now, 8)
+        self.assertEqual(page.sent, 1)
+        self.assertEqual(page.prompt, "test prompt")
+
+    def test_never_done_fails_without_partial_response_or_second_send(self):
+        page = Page(never_done=True)
+        with self.assertRaises(Refused) as raised:
+            self.invoke_page(page)
+        self.assertEqual(raised.exception.status, 504)
+        self.assertEqual(page.sent, 1)
+
+    def test_refuses_quota_paid_stale_and_wrong_model_before_submission(self):
+        for kwargs, status in [({"quota": True}, 429), ({"paid": True}, 402),
+                               ({"stale": True}, 403), ({"wrong_model": True}, 403)]:
+            with self.subTest(kwargs=kwargs):
+                page = Page(**kwargs)
+                with self.assertRaises(Refused) as raised:
+                    self.invoke_page(page)
+                self.assertEqual(raised.exception.status, status)
+                self.assertEqual(page.sent, 0)
+                self.assertIsNone(page.prompt)
+
+    def test_review_integration_and_no_paid_or_unreviewed_route(self):
+        raw = entry()
+        route, = routes_from([raw], lambda _: None)
+        self.assertIsInstance(route.adapter, BrowserAdapter)
+        self.assertEqual(policy_rejection(route, Request("a", "public"), 1), None)
+        self.assertEqual(policy_rejection(route, Request("a", "private"), 1), "classification_not_approved")
+        for mutate in (
+            lambda r: r["pricing"].update(provider_enforced_free_only=False),
+            lambda r: r["privacy"].update(automation_allowed=False),
+            lambda r: r["browser"].update(url="http://example.com"),
+            lambda r: r["quotas"].update(tokens={"limit": 100, "window_seconds": 60}),
+            lambda r: r["browser"]["selectors"].pop("complete"),
+        ):
+            with self.subTest(mutate=mutate):
+                invalid = copy.deepcopy(raw)
+                mutate(invalid)
+                with self.assertRaises(ValueError):
+                    routes_from([invalid], lambda _: None)
+        other = copy.deepcopy(raw)
+        other["provider"] = "browser-alias"
+        with self.assertRaises(ValueError):
+            routes_from([raw, other], lambda _: None)
+
+    def test_adapter_normalizes_structured_response_and_errors(self):
+        route, = routes_from([entry()], lambda _: None)
+        with patch("relaymind.browser_adapter.call_worker", return_value={"output": '```json\n{"changes": []}\n```'}) as call:
+            result = route.adapter.invoke(route.model, Request("work", "public", "code"))
+        self.assertEqual(json.loads(result.output), {"changes": []})
+        self.assertIn("Return only one JSON object", call.call_args.kwargs["prompt"])
+        self.assertIn("work", call.call_args.kwargs["prompt"])
+        with self.assertRaises(RouteSafetyError):
+            route.adapter.invoke("unreviewed model", Request("work", "public"))
+
+    def test_worker_prompt_is_not_command_line_argument(self):
+        worker = SimpleNamespace(returncode=0, stdout=b'{"output":"answer"}')
+        with patch("relaymind.browser_adapter.worker_command", return_value=["python", "worker.py"]), \
+                patch("relaymind.browser_adapter.subprocess.run", return_value=worker) as run:
+            self.assertEqual(call_worker(config(), prompt="private prompt"), {"output": "answer"})
+        self.assertEqual(run.call_args.args[0], ["python", "worker.py"])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"])["prompt"], "private prompt")
+        worker.stdout = b'{"status":429}'
+        with patch("relaymind.browser_adapter.worker_command", return_value=["python", "worker.py"]), \
+                patch("relaymind.browser_adapter.subprocess.run", return_value=worker):
+            with self.assertRaises(ProviderError) as raised:
+                call_worker(config(), prompt="test")
+        self.assertEqual(raised.exception.status, 429)
+        self.assertIsNone(raised.exception.retry_after)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -453,7 +453,7 @@ function providerCard(route) {
         onclick: change(inFolder("providers/unpark"), { service: route.key }) }, "Use it again"),
       route.entry && [
         el("button", { type: "button", className: "link", dataset: { key: `edit-${route.key}` },
-          onclick: () => editService(route.entry, route.key) }, "Change"),
+          onclick: () => route.provider.startsWith("browser-") ? editBrowserService(route.entry, route.key) : editService(route.entry, route.key) }, "Change"),
         el("button", { type: "button", className: "link", dataset: { key: `switch-${route.key}` },
           onclick: change("services", { entry: { ...route.entry, enabled: off }, replaces: route.key }) }, off ? "Turn on" : "Turn off"),
         el("button", { type: "button", className: "link", dataset: { key: `remove-${route.key}` }, onclick: () => ask({
@@ -462,7 +462,8 @@ function providerCard(route) {
 }
 
 const addButton = () => state.editable && el("p", { className: "wide" }, el("button", { type: "button", className: "action",
-  dataset: { key: "add-service" }, onclick: () => editService() }, "Add an AI service"));
+  dataset: { key: "add-service" }, onclick: () => editService() }, "Add an AI service"), " ",
+  el("button", { type: "button", className: "action plain", onclick: () => editBrowserService() }, "Add a browser worker"));
 /** Offer the model of AI-Companion-Z until it is one of the services. */
 const coderOffer = providers => {
   const { can_start, name, ...model } = state.coder ?? {};
@@ -742,6 +743,37 @@ const ONLY_REVIEWS = v => v.provider === "groq" && /^qwen\//.test(v.model.trim()
 const REVIEWER = { ...ROOM, completion: 1000 };
 const DAY = 86400, REVIEW_DAYS = 90;
 const today = () => new Date().toISOString().slice(0, 10);
+
+/** Import a reviewed, site-specific UI recipe; no live website is presumed eligible. */
+function editBrowserService(entry, replaces) {
+  const old = entry ?? {
+    provider: "browser-example", account: "main", model: "Exact model name", enabled: false,
+    priority: 0, pricing: { reference: "", valid_until: 1, provider_enforced_free_only: false },
+    privacy: { reference: "", valid_until: 1, automation_allowed: false, approved_classification: "public", no_sale: false },
+    context_bytes: 16000, token_limits: { prompt: 16000, completion: 16000 },
+    quotas: { requests: { limit: 1, window_seconds: 3600 } },
+    browser: { url: "https://example.com/new-chat", model_label: "Exact label on the page",
+      selectors: Object.fromEntries(["composer", "send", "answer", "complete", "busy", "quota", "blocked", "paid", "free", "model"].map(key => [key, ""])),
+      timeout_seconds: 900 }
+  };
+  ask({ title: replaces ? "Change browser worker" : "Add a browser worker", button: "Save",
+    text: "A reviewed UI recipe is needed for each website. See Browser workers in the README. The default settings cannot send requests until a valid, reviewed recipe is supplied.",
+    fields: [
+      { name: "browser", label: "Browser", type: "select", value: old.browser.browser ?? "auto",
+        options: [["auto", "Automatic (Brave, Edge, Chrome)"], ["brave", "Brave"], ["edge", "Microsoft Edge"], ["chrome", "Chrome"],
+          ["chromium", "Chromium (Playwright)"], ["firefox", "Firefox (Playwright)"], ["webkit", "WebKit (Playwright)"], ["custom", "Other Chromium browser"]] },
+      { name: "gpu", label: "Use hardware acceleration", type: "checkbox", value: old.browser.hardware_acceleration ?? false },
+      { name: "recipe", label: "Reviewed website configuration (JSON)", type: "textarea", required: true, value: JSON.stringify(old, null, 2),
+        help: "Do not include passwords, login cookies or API keys. The service must permit automation, stay free and have reliable response-completion indicators." },
+    ], send: values => {
+      const recipe = JSON.parse(values.recipe);
+      if (typeof recipe.provider !== "string" || !recipe.provider.startsWith("browser-") || !recipe.browser)
+        throw new Error("Enter a browser worker configuration");
+      recipe.browser = { ...recipe.browser, browser: values.browser, hardware_acceleration: values.gpu };
+      return api("services", { entry: recipe, replaces });
+    }
+  });
+}
 
 /** Change the service named replaces, or add one. An entry without replaces only fills in the form. */
 function editService(entry, replaces) {

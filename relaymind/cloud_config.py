@@ -9,6 +9,8 @@ from pathlib import Path
 from .cloud_adapters import (GeminiAdapter, GroqAdapter, KiloAdapter, LocalAdapter, MunitoAdapter, OpenRouterAdapter, RequestyAdapter,
                              VaayaAdapter, ZaiAdapter, ZroAdapter)
 from .providers import PolicyEvidence, Quota, Route
+from .browser_adapter import BrowserAdapter
+from .browser_worker import origin
 
 GROQ_MODEL = re.compile(r"(?!.*compound)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*", re.IGNORECASE)
 OPENROUTER_FREE_MODEL = re.compile(r"(?!openrouter/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
@@ -119,6 +121,15 @@ def _config_route(entry, key):
     elif provider == "zro" and model in ZRO_FREE_MODELS:
         adapter_type = ZroAdapter
         options = {}
+    elif re.fullmatch(r"browser-[a-z0-9-]+", provider) and isinstance(model, str) and model.strip():
+        if context > token_limits["prompt"]:
+            raise ValueError("Browser context bound must not exceed the conservative prompt limit")
+        if set(quotas) != {"requests"}:
+            raise ValueError("Browser routes require a request-only quota; token usage is not observable")
+        if privacy.automation_allowed is not True or entry.get("plan_format", "json_object") != "json_object":
+            raise ValueError("Browser routes require explicitly allowed UI automation and requested JSON")
+        adapter_type = BrowserAdapter
+        options = {"config": entry["browser"]}
     elif provider == "local" and LOCAL_MODEL.fullmatch(model):
         port = entry["port"]
         if type(port) is not int or not 0 < port < 65536:
@@ -170,4 +181,8 @@ def routes_from(entries, key):
     for provider, name in SHARED_LIMIT.items():
         if sum(route.provider == provider for route in routes) > 1:
             raise ValueError(f"Configure at most one {name} route")
+    browser_routes = [route for route in routes if isinstance(route.adapter, BrowserAdapter)]
+    if (len({route.provider for route in browser_routes}) != len(browser_routes)
+            or len({origin(route.adapter.config["url"]) for route in browser_routes}) != len(browser_routes)):
+        raise ValueError("Configure only one browser route per service and origin")
     return routes

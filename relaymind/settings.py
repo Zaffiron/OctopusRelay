@@ -13,7 +13,7 @@ from pathlib import Path
 from .cloud_config import KEY_NAMES, read_entries, routes_from
 from .routing import Router
 
-ENTRY_FIELDS = {"provider", "account", "model", "endpoint", "port", "priority", "pricing", "privacy", "context_bytes",
+ENTRY_FIELDS = {"provider", "account", "model", "endpoint", "port", "browser", "priority", "pricing", "privacy", "context_bytes",
                 "token_limits", "quotas", "plan_format", "enabled", "only_reviews"}
 
 
