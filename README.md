@@ -776,10 +776,12 @@ A service can always be used for the levels below its own too. You decide at eac
 - Groq may have several entries, one per model, because it counts each model's limits
   separately (seen in its response headers on 2026-12-29). OpenRouter, Requesty and Vaaya may have one per account, because
   their free models share a limit. Larger priority values are preferred. Set quotas
-  conservatively for the account's other usage. Set the prompt token limit to
-  a verified upper bound for the allowed input bytes, including the system
-  message and chat framing. The adapter reserves that bound plus the configured
-  completion limit and reconciles provider token usage.
+  conservatively for the account's other usage. A route may carry more than one window for the
+  same unit, using a key such as `"requests@60"` with `"window_seconds": 60` beside the main
+  `"requests"` quota; unsupported units (for example tokens on Cloudflare, which bills in neurons)
+  are rejected by the provider metadata. Set the prompt token limit to a verified upper bound for
+  the allowed input bytes, including the system message and chat framing. The adapter reserves that
+  bound plus the configured completion limit and reconciles provider token usage.
 - For private or confidential data, the review also needs explicit approval for
   that classification, `no_training: true`, and reviewed `retention_days`,
   `subprocessors`, `region` and `deletion` values. OpenRouter review covers

@@ -51,8 +51,10 @@ def route_review(provider):
     }
     if provider == "openrouter":
         entry["endpoint"] = "example/verified-endpoint"
-    if provider == "cloudflare":
+    if provider in {"zai", "kilo", "zro", "runcrate", "flopmesh", "derouter", "cloudflare", "gonkabroker"}:
         entry["privacy"]["approved_classification"] = "open"
+    if provider == "cloudflare":
+        entry["quotas"].pop("tokens")
     return entry
 
 
@@ -693,6 +695,27 @@ class CloudAdapterTests(unittest.TestCase):
                 self.routes({**entry, "privacy": {**entry["privacy"], "approved_classification": classification}})
         route, = self.routes(entry)
         self.assertTrue(route.enabled)
+
+    def test_provider_privacy_ceilings_and_quota_units(self):
+        for provider, ceiling, bad in (("zai", "open", "public"), ("gemini", "public", "private"),
+                                       ("groq", "private", "confidential")):
+            entry = route_review(provider)
+            with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, f"not verified above {ceiling}"):
+                self.routes({**entry, "privacy": {**entry["privacy"], "approved_classification": bad}})
+        cloudflare = route_review("cloudflare")
+        with self.assertRaisesRegex(ValueError, "supports only requests"):
+            self.routes({**cloudflare, "quotas": {**cloudflare["quotas"], "tokens": {"limit": 100, "window_seconds": 60}}})
+        derouter = route_review("derouter")
+        route, = self.routes({**derouter, "quotas": {
+            **derouter["quotas"], "requests@60": {"limit": 6, "window_seconds": 60}}})
+        self.assertEqual(set(route.quotas), {"requests", "tokens", "requests@60"})
+        with self.assertRaisesRegex(ValueError, "Windowed quota name"):
+            self.routes({**derouter, "quotas": {
+                **derouter["quotas"], "requests@60": {"limit": 6, "window_seconds": 61}}})
+        aion = route_review("aionlabs")
+        route, = self.routes({**aion, "quotas": {
+            **aion["quotas"], "tokens@60": {"limit": 20000, "window_seconds": 60}}})
+        self.assertIn("tokens@60", route.quotas)
 
     def test_cloudflare_uses_account_and_accepts_token_alias(self):
         with patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_API_KEY": "alias-key"}):

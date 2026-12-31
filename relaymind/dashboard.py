@@ -27,6 +27,7 @@ from . import account_checks, benchmark, coder, goal, local_server
 from .controller import Coding, controller
 from .folders import browse, choose_in_window, has_folder_window, open_folder
 from .phone import Phone
+from .provider_registry import public_metadata
 from .providers import CLASSIFICATIONS, Request, policy_rejection
 from .repository import inside_windows
 from .revision import add_task, change_task, keep_plan, remove_task, request_plan
@@ -349,6 +350,7 @@ class Dashboard(ThreadingHTTPServer):
             return {"folders": [{"name": folder.name, "path": str(folder)} for folder in self.folders],
                     "editable": self.settings is not None, "sandbox": shutil.which("bwrap") is not None,
                     "system": sys.platform, "folder_window": has_folder_window(),
+                    "provider_metadata": public_metadata(),
                     "coder": self.coder() if self.settings else None}
         if (method, path) == ("POST", "/api/code"):
             return {"code": self.new_code()}

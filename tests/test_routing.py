@@ -218,6 +218,23 @@ class RoutingTests(unittest.TestCase):
         with self.assertRaises(ValueError), self.app(one, one):
             pass
 
+    def test_multiple_quota_windows_for_one_unit(self):
+        adapter = ScriptedAdapter()
+        route = self.route("provider", adapter, quotas={"requests": Quota(10, 100), "requests@60": Quota(1, 60)})
+        with self.app(route) as app:
+            pid = app.plan("demo", ["first", "second"], policy="zero-cost")
+            app.run(pid)
+            tasks = self.tasks(app, pid)
+            self.assertEqual((tasks[0]["state"], tasks[1]["state"], tasks[1]["retry_at"]),
+                             ("COMMITTED", "RETRY_WAIT", 160))
+            usage = app.router.usage(route)
+            self.assertEqual(set(usage), {"requests", "requests@60"})
+            self.assertEqual(usage["requests@60"]["used"], 1)
+            self.now = 160
+            app.run(pid)
+            self.assertEqual(self.tasks(app, pid)[1]["state"], "COMMITTED")
+        self.assertEqual(len(adapter.calls), 2)
+
     def test_automation_permission_is_not_gated(self):
         route = self.route("provider", ScriptedAdapter())
         route = replace(route, review=replace(route.review, automation_allowed=False))

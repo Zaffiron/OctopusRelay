@@ -14,66 +14,14 @@ from .providers import CLASSIFICATIONS, PolicyEvidence, Quota, Route
 from .browser_adapter import BrowserAdapter
 from .browser_worker import origin
 
-GROQ_MODEL = re.compile(r"(?!.*compound)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*", re.IGNORECASE)
-OPENROUTER_FREE_MODEL = re.compile(r"(?!openrouter/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
-# Requesty has no suffix for free models, and its others cost money or let the provider train on requests.
-REQUESTY_FREE_MODELS = {"google/gemma-4-31b-it"}
-# The models for text that Google's price list calls free of charge. It has no suffix for them and reports no cost.
-GEMINI_FREE_MODELS = {"gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
-                      "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"}
-# The only text models that Z.ai lists as free. It has no suffix for them either, and does not report a cost.
-ZAI_FREE_MODELS = {"glm-4.7-flash", "glm-4.5-flash"}
-# Munito's others are about to become other names for this one, or have no free use.
-MUNITO_FREE_MODELS = {"deepseek-ai/deepseek-v4.1-flash-1214"}
-# Nvidia allows its free models there for trials only.
-KILO_FREE_MODEL = re.compile(r"(?!(?:nvidia|openrouter|kilo-auto)/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
-ZRO_FREE_MODELS = {"deepseek-v4.1-flash"}
-VAAYA_FREE_MODEL = re.compile(r"(?!vaaya/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
-# dl.new's free plan serves only DeepSeek V4.1 Flash 1214.
-DLNEW_FREE_MODELS = {"deepseek/deepseek-v4.1-flash-1214"}
-# Workers AI's free allocation covers text models unless Cloudflare lists them as requiring Workers Paid.
-CLOUDFLARE_FREE_MODELS = frozenset({
-    "@cf/aisingapore/gemma-sea-lion-v4-27b-it", "@cf/daily-co/phonellm-mini-alpha-2",
-    "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", "@cf/google/gemma-3-12b-it", "@cf/google/gemma-4-26b-a4b-it",
-    "@cf/ibm-granite/granite-4.0-h-micro", "@cf/meta/llama-2-7b-chat-fp16", "@cf/meta/llama-3-8b-instruct",
-    "@cf/meta/llama-3-8b-instruct-awq", "@cf/meta/llama-3.1-8b-instruct", "@cf/meta/llama-3.1-8b-instruct-awq",
-    "@cf/meta/llama-3.1-8b-instruct-fp8", "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
-    "@cf/meta/llama-3.1-70b-instruct-fp8-fast", "@cf/meta/llama-3.2-1b-instruct", "@cf/meta/llama-3.2-3b-instruct",
-    "@cf/meta/llama-3.2-11b-vision-instruct", "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/meta/llama-guard-3-8b",
-    "@cf/mistral/mistral-7b-instruct-v0.1", "@cf/mistral/mistral-7b-instruct-v0.2-lora",
-    "@cf/mistralai/mistral-small-3.1-24b-instruct", "@cf/moonshotai/kimi-k2.5",
-    "@cf/nvidia/nemotron-3-120b-a12b", "@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b",
-    "@cf/qwen/qwq-32b", "@cf/qwen/qwen2.5-coder-32b-instruct", "@cf/qwen/qwen3-30b-a3b-fp8",
-    "@cf/qwen/qwen3.8-27b", "@cf/swiss-ai/apertus-v1.5-8b", "@cf/utter-project/eurollm-9b-it",
-    "@cf/zai-org/glm-4.7-flash",
-})
-# OrcaRouter's free models end in -free and never fall back to a paid model. Its lineup rotates.
-ORCAROUTER_FREE_MODEL = re.compile(r"(?!orcarouter/)[a-z0-9_.-]+/[a-z0-9_.-]+-free", re.IGNORECASE)
-# The two text models on OpenTyphoon's free tier. OCR and speech models do not take chat requests.
-OPENTYPHOON_FREE_MODELS = {"typhoon-v2.5-30b-a3b-instruct", "typhoon-v2.1-12b-instruct"}
-# Runcrate's free weekly allowance covers these five open models only.
-RUNCRATE_FREE_MODELS = {"deepseek-ai/DeepSeek-V4.1-Flash", "zai-org/GLM-5.3-Flash", "zai-org/GLM-5.3",
-                        "openai/gpt-oss-120b", "Qwen/Qwen3.8-Flash"}
-# The zero-priced models the FLOPMesh testnet broker lists for its free GPUs.
-FLOPMESH_FREE_MODELS = {"qwen/qwen2.5-14b-instruct", "qwen/qwen3-14b", "qwen/qwen3-32b-fp8",
-                        "qwen/qwen3-4b", "qwen/qwen3-8b"}
-# Without a key, deRouter serves anonymous free messages only with its default model.
-DEROUTER_FREE_MODELS = {"coder3101/gemma-4-31B-it-heretic-TEE"}
-# AxForge's 3M-token free allowance covers its ten free chat models.
-AXFORGE_FREE_MODELS = {"qwen3.8-27b", "deepseek-v4.1-flash", "glm-5.3-flash", "mimo-v2.6-flash",
-                       "qwen3.8-flash-next", "qwen4-35b-a3b", "gemma-4-26b-a4b", "inkling-2-mini",
-                       "nemotron-3.5-lightning", "phi-4"}
-# Aion Labs serves these six text models on one shared free daily allowance.
-AIONLABS_FREE_MODELS = {"aion-labs/aion-3.5", "aion-labs/aion-3.5-mini", "aion-labs/aion-3.0",
-                        "aion-labs/aion-3.0-mini", "aion-labs/aion-2.0", "aion-labs/aion-rp-llama-3.1-8b"}
-# Gonka Broker's monthly free grant works on its chat models, not its embedding model.
-GONKABROKER_FREE_MODELS = {"MiniMaxAI/MiniMax-M2.7", "deepseek-ai/DeepSeek-V4-Flash-0731",
-                           "zai-org/GLM-5.3-Flash"}
-# Ollama passes models with "cloud" in their tag on to its own servers, so those are not local.
-LOCAL_MODEL = re.compile(r"(?!.*cloud)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[a-z0-9_.-]+)?", re.IGNORECASE)
-OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
-
+from .provider_registry import (
+    AIONLABS_FREE_MODELS, AXFORGE_FREE_MODELS, CLOUDFLARE_FREE_MODELS, DEROUTER_FREE_MODELS,
+    DLNEW_FREE_MODELS, FLOPMESH_FREE_MODELS, GEMINI_FREE_MODELS, GONKABROKER_FREE_MODELS,
+    GROQ_MODEL, KILO_FREE_MODEL, LOCAL_MODEL, MUNITO_FREE_MODELS, OPENTYPHOON_FREE_MODELS,
+    OPENROUTER_ENDPOINT, OPENROUTER_FREE_MODEL, ORCAROUTER_FREE_MODEL, REQUESTY_FREE_MODELS,
+    RUNCRATE_FREE_MODELS, VAAYA_FREE_MODEL, ZAI_FREE_MODELS, ZRO_FREE_MODELS,
+    provider_metadata, quota_base,
+)
 
 # The names under which API keys are kept. Models on this computer need none.
 KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY",
@@ -88,8 +36,6 @@ KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY",
 # Accepted spellings when a service's documentation uses another environment variable.
 KEY_ALIASES = {"dlnew": ("DLNEW_API_KEY",),
                "cloudflare": ("CLOUDFLARE_API_KEY", "CLOUDFLARE_AUTH_TOKEN"), "flopmesh": ("FLOPMESH_API_KEY",)}
-# A provider with unresolved privacy terms cannot be configured above this classification.
-PRIVACY_CEILING = {"cloudflare": "open"}
 
 
 def key_names(provider):
@@ -122,7 +68,8 @@ def _config_route(entry, key):
         raise ValueError("Missing review of provider-enforced free-only billing")
     if not isinstance(privacy.reference, str) or not privacy.reference.strip():
         raise ValueError("Missing privacy review reference")
-    ceiling = PRIVACY_CEILING.get(provider)
+    info = provider_metadata(provider)
+    ceiling = info["privacy_ceiling"] if info else None
     if ceiling and (privacy.approved_classification not in CLASSIFICATIONS
                     or CLASSIFICATIONS.index(privacy.approved_classification) > CLASSIFICATIONS.index(ceiling)):
         raise ValueError(f"{provider} privacy is not verified above {ceiling}")
@@ -146,12 +93,20 @@ def _config_route(entry, key):
         raise ValueError("only_reviews must be true or false")
     if type(priority) is not int:
         raise ValueError("Invalid route priority")
+    info = provider_metadata(provider)
+    units = info["quota_units"] if info else ("requests", "tokens")
     quotas = {}
     for name, quota in entry["quotas"].items():
-        if name not in ("requests", "tokens"):
-            raise ValueError("Chat adapters support request and total token limits")
+        base = quota_base(name)
+        if base not in units:
+            raise ValueError(f"{provider} supports only {'/'.join(units)} quotas")
+        if "@" in name:
+            _, _, window = name.partition("@")
+            if (not window.isdecimal() or not isinstance(quota, dict)
+                    or int(window) != quota.get("window_seconds")):
+                raise ValueError("Windowed quota name must match its window_seconds")
         quotas[name] = Quota(**quota)
-    if "requests" not in quotas:
+    if not any(quota_base(name) == "requests" for name in quotas):
         raise ValueError("Cloud routes require a reviewed request quota")
     if any(type(q.limit) is not int or not 0 < q.limit <= 2**31 - 1
            or type(q.window_seconds) is not int or not 0 < q.window_seconds <= 2**31 - 1
@@ -191,8 +146,8 @@ def _config_route(entry, key):
     elif re.fullmatch(r"browser-[a-z0-9-]+", provider) and isinstance(model, str) and model.strip():
         if context > token_limits["prompt"]:
             raise ValueError("Browser context bound must not exceed the conservative prompt limit")
-        if set(quotas) != {"requests"}:
-            raise ValueError("Browser routes require a request-only quota; token usage is not observable")
+        if {quota_base(name) for name in quotas} != {"requests"}:
+            raise ValueError("Browser routes require request-only quotas; token usage is not observable")
         if entry.get("plan_format", "json_object") != "json_object":
             raise ValueError("Browser routes require requested JSON")
         adapter_type = BrowserAdapter

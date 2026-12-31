@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 
 from .providers import Request, Route, RouteSafetyError, policy_rejection
+from .provider_registry import quota_base
 from .store import event
 
 
@@ -119,20 +120,22 @@ class Router:
             event(self.db, task["project"], "ROUTE_SKIPPED", task=task["id"], **details)
 
     def check_quota(self, route, request, now):
-        if "requests" not in route.quotas or any(
+        bases = {quota_base(name) for name in route.quotas}
+        if "requests" not in bases or any(
             type(q.limit) is not int or q.limit < 0
             or type(q.window_seconds) is not int or q.window_seconds <= 0
             for q in route.quotas.values()
         ):
             return "quota_unknown", None, {}
         estimates = {"requests": 1, **route.adapter.estimate_usage(request)}
-        usage = {dimension: estimates.get(dimension) for dimension in route.quotas}
-        if any(type(amount) is not int or amount < (1 if dimension == "requests" else 0)
-               for dimension, amount in usage.items()):
+        usage = {base: estimates.get(base) for base in bases}
+        if any(type(amount) is not int or amount < (1 if base == "requests" else 0)
+               for base, amount in usage.items()):
             return "usage_unknown", None, {}
         deadlines = []
         for dimension, quota in route.quotas.items():
-            if usage[dimension] > quota.limit:
+            amount = usage[quota_base(dimension)]
+            if amount > quota.limit:
                 return "request_exceeds_quota", None, {}
             charges = self.db.execute(
                 """SELECT settled_at, used FROM quota_charges
@@ -140,7 +143,7 @@ class Router:
                    ORDER BY settled_at, attempt""",
                 (route.key, dimension, now - quota.window_seconds),
             ).fetchall()
-            excess = usage[dimension] + sum(row["used"] for row in charges) - quota.limit
+            excess = amount + sum(row["used"] for row in charges) - quota.limit
             if excess <= 0:
                 continue
             for row in charges:
@@ -170,8 +173,8 @@ class Router:
         self.db.executemany(
             """INSERT INTO quota_charges(attempt,route,dimension,reserved_at,reserved)
                VALUES(?,?,?,?,?)""",
-            ((attempt, admission.route.key, dimension, admission.at, amount)
-             for dimension, amount in admission.usage.items()),
+            ((attempt, admission.route.key, dimension, admission.at, admission.usage[quota_base(dimension)])
+             for dimension in admission.route.quotas),
         )
 
     def settle(self, attempt, actual=None):
@@ -180,8 +183,9 @@ class Router:
             "SELECT dimension,reserved FROM quota_charges WHERE attempt=? AND settled_at IS NULL",
             (attempt,),
         ).fetchall():
-            used = actual.get(row["dimension"]) if actual is not None else None
-            minimum = 1 if row["dimension"] == "requests" else 0
+            base = quota_base(row["dimension"])
+            used = actual.get(base) if actual is not None else None
+            minimum = 1 if base == "requests" else 0
             if type(used) is not int or used < minimum:
                 used = row["reserved"]
             self.db.execute(

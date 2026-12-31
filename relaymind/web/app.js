@@ -411,12 +411,13 @@ const TIERS = [
 ];
 
 function quotaRow(name, quota) {
-  const hours = quota.window_seconds / 3600;
+  const base = name.split("@")[0], hours = quota.window_seconds / 3600;
   const span = hours >= 24 && hours % 24 === 0 ? (hours === 24 ? "day" : `${hours / 24} days`)
     : hours >= 1 && hours % 1 === 0 ? (hours === 1 ? "hour" : `${hours} hours`)
     : quota.window_seconds === 60 ? "minute" : `${quota.window_seconds} seconds`;
   const left = Math.max(0, quota.limit - quota.used);
-  return [el("dt", {}, name === "requests" ? "Requests left" : "Tokens left"),
+  const label = base === "requests" ? "Requests left" : base === "neurons" ? "Neurons left" : "Tokens left";
+  return [el("dt", {}, name.includes("@") ? `${label} (${span})` : label),
     el("dd", {}, `${left.toLocaleString()} of ${quota.limit.toLocaleString()} per ${span}`
       + (quota.used && quota.frees_at ? `. More from ${when(quota.frees_at)}` : ""),
       el("progress", { max: quota.limit, value: left, ariaLabel: `${name} left` }))];
@@ -802,7 +803,7 @@ const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, comp
 // The free allowance window of each service, where it is not one minute for requests and one day for tokens.
 // deRouter's daily 10-message window is enforced here; its 6-a-minute limit is left to one request at a time and the provider's 429.
 const SPANS = { dlnew: { tokens: WEEK }, orcarouter: { requests: DAY }, runcrate: { tokens: WEEK }, derouter: { requests: DAY },
-  axforge: { tokens: MONTH }, gonkabroker: { tokens: 31 * DAY } };
+  axforge: { tokens: MONTH }, gonkabroker: { tokens: 31 * DAY }, aionlabs: { tokens: DAY } };
 /** Groq's free plan lets Qwen write 1,000 tokens a minute, so an answer may not be longer. That is enough for a review. */
 const ONLY_REVIEWS = v => v.provider === "groq" && /^qwen\//.test(v.model.trim());
 const REVIEWER = { ...ROOM, completion: 1000 };
@@ -897,8 +898,10 @@ function editService(entry, replaces) {
       help: "For a model that judges well, but may only give short answers." },
     { name: "account", label: "Name of the account", value: old.account ?? "main", required: true, advanced: true,
       help: "Any short name without spaces. Use the same one for every model of a service. On Cloudflare, use the account ID." },
-    { name: "requests", label: "Requests per window", type: "number", min: 1, value: quotas.requests?.limit, advanced: true, show: cloud },
-    { name: "tokens", label: "Tokens per window", type: "number", min: 1, value: quotas.tokens?.limit, advanced: true, show: cloud,
+    { name: "requests", label: "Requests per window", type: "number", min: 1, value: quotas.requests?.limit, advanced: true,
+      show: v => cloud(v) && (state.provider_metadata?.[v.provider]?.quota_units ?? ["requests", "tokens"]).includes("requests") },
+    { name: "tokens", label: "Tokens per window", type: "number", min: 1, value: quotas.tokens?.limit, advanced: true,
+      show: v => cloud(v) && (state.provider_metadata?.[v.provider]?.quota_units ?? ["requests", "tokens"]).includes("tokens"),
       help: "Stay below the limits that your account shows. Leave these numbers empty to use the service's default window, such as a week for dl.new and Runcrate, or 30 days for AxForge and Gonka Broker." },
     { name: "format", label: "Form of its answers", type: "select", value: isNew ? "" : old.plan_format ?? "json_object", advanced: true,
       options: [...(isNew ? [["", "Choose for me"]] : []), ["json_schema", "Enforced by the service"], ["json_object", "Only asked for"]],
@@ -913,7 +916,18 @@ function editService(entry, replaces) {
       : { reference: old[part].reference, valid_until: old[part].valid_until };
     const onlyReviews = v.work ? v.work === "reviews" : ONLY_REVIEWS(v);
     const room = name => v[name] || { ...(ONLY_REVIEWS(v) ? REVIEWER : ROOM), ...ROOMS[v.provider] }[name];  // An empty number is NaN.
-    const window = (name, seconds) => quotas[name]?.window_seconds ?? SPANS[v.provider]?.[name] ?? seconds;
+    const meta = state.provider_metadata?.[v.provider] ?? {};
+    const window = (name, seconds) => quotas[name]?.window_seconds ?? meta.quota_windows?.[name] ?? SPANS[v.provider]?.[name] ?? seconds;
+    const quotasFor = () => {
+      const result = {}, units = meta.quota_units ?? ["requests", "tokens"];
+      if (units.includes("requests")) result.requests = { limit: room("requests"), window_seconds: window("requests", 60) };
+      if (units.includes("tokens")) result.tokens = { limit: room("tokens"), window_seconds: window("tokens", DAY) };
+      for (const extra of meta.extra_quotas ?? []) {
+        const previous = old.quotas?.[extra.name];
+        result[extra.name] = { limit: previous?.limit ?? extra.limit, window_seconds: previous?.window_seconds ?? extra.window_seconds };
+      }
+      return result;
+    };
     return api("services", { replaces, key: v.key || undefined, entry: {
       provider: v.provider, account: v.account, model: v.model.trim(), priority: v.priority,
       ...(v.provider === "openrouter" ? { endpoint: v.endpoint.trim() } : {}), ...(v.provider === "local" ? { port: v.port } : {}),
@@ -921,8 +935,7 @@ function editService(entry, replaces) {
       enabled: old.enabled ?? true, plan_format: v.format || (LOOSE_FORMAT.test(v.model) || LOOSE_SERVICES.includes(v.provider) ? "json_object" : "json_schema"),
       context_bytes: room("context"), token_limits: { prompt: room("prompt"), completion: room("completion") },
       // Nobody limits a model on this computer. The router wants a number of requests all the same.
-      quotas: !cloud(v) ? (old.provider === "local" && old.quotas) || { requests: { limit: 1000, window_seconds: 60 } }
-        : { requests: { limit: room("requests"), window_seconds: window("requests", 60) }, tokens: { limit: room("tokens"), window_seconds: window("tokens", DAY) } },
+      quotas: !cloud(v) ? (old.provider === "local" && old.quotas) || { requests: { limit: 1000, window_seconds: 60 } } : quotasFor(),
       pricing: { ...review("pricing", cloud(v) ? `Free plan confirmed by the owner on ${today()}` : "Runs on this computer"), provider_enforced_free_only: true },
       privacy: { no_sale: !isOpen(v),
         ...review("privacy", cloud(v) ? `Terms read by the owner on ${today()}` : "Runs on this computer"),

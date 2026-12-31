@@ -265,6 +265,10 @@ class AppTests(AppCase):
 
     def test_services_and_keys(self):
         self.begin(Path(self.repo))
+        metadata = self.ask("GET", "/api/state")["provider_metadata"]
+        self.assertEqual(metadata["cloudflare"]["quota_units"], ["requests"])
+        self.assertEqual(metadata["derouter"]["extra_quotas"][0]["name"], "requests@60")
+        self.assertEqual(metadata["zai"]["privacy_ceiling"], "open")
         self.assertIn("API key", self.ask("POST", "/api/services", {"entry": self.entry()}, status=400)["error"])
         secret = "gsk_" + "a" * 30
         self.ask("POST", "/api/services", {"entry": self.entry(), "key": secret})
