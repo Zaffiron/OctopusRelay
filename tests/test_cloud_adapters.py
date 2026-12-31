@@ -428,6 +428,7 @@ class CloudAdapterTests(unittest.TestCase):
         self.assertEqual(len(self.routes(self.groq, {**self.groq, "model": "another-groq"}, self.openrouter)), 3)
         with self.assertRaisesRegex(ValueError, "one OpenRouter route"):
             self.routes(self.openrouter, {**self.openrouter, "model": "example/other:free"})
+        self.assertEqual(len(self.routes(self.openrouter, {**self.openrouter, "account": "second"})), 2)
 
     def test_worker_text_must_match_apart_from_final_newline(self):
         route, = self.routes(self.groq)

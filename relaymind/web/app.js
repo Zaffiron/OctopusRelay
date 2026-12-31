@@ -480,10 +480,39 @@ const byTier = providers => {
   return TIERS.map(({ level, name }) => [name, providers.filter(route => tier(route) === level)]).filter(([, routes]) => routes.length)
     .map(([name, routes]) => [el("h2", { className: "wide" }, name), routes.map(providerCard)]);
 };
-const providerPage = ({ providers, comparison, record }) => providers.length ? [coderOffer(providers), addButton(),
+/** What providers document about identifying accounts, and how collaborators can keep them apart. */
+function accountChecksSection(checks) {
+  if (!checks?.providers?.length) return null;
+  const { stats, advice, providers } = checks;
+  const methodTable = el("table", {},
+    el("thead", {}, el("tr", {}, ["Method", "Providers", "Which providers"].map(text => el("th", { scope: "col" }, text)))),
+    el("tbody", {}, stats.methods.map(method => el("tr", {},
+      el("th", { scope: "row" }, method.label),
+      el("td", { dataset: { name: "Providers" } }, String(method.count)),
+      el("td", { dataset: { name: "Which providers" } }, method.providers.join(", "))))));
+  return el("section", { className: "wide compare account-checks" },
+    el("h2", {}, "Account checks"),
+    el("p", { className: "quiet" }, `${stats.total} providers listed: ${stats.current} current and ${stats.proposed} proposed. `
+      + "What their reviewed docs say about identifying or linking accounts. Providers may also use undisclosed fraud, device or behavioral signals."),
+    el("div", { className: "method-stats" }, stats.methods.map(method => el("div", { className: "stat" },
+      el("strong", {}, String(method.count)), el("span", {}, method.label)))),
+    methodTable,
+    el("h3", {}, "Shared machine and building rules"),
+    el("ul", { className: "points" }, advice.map(text => el("li", {}, text))),
+    el("details", { dataset: { key: "account-checks" } }, el("summary", {}, "Show each provider's checks"),
+      providers.map(provider => el("details", { dataset: { key: `check-${provider.id}` } },
+        el("summary", {}, `${provider.name} (${provider.id}) - ${provider.status}, ${provider.tier}`),
+        el("p", {}, el("b", {}, "Account: "), provider.account),
+        el("ul", { className: "points" }, provider.checks.map(check => el("li", {}, check))),
+        el("p", {}, el("b", {}, "Shared machines: "), provider.shared_machine),
+        el("p", { className: "quiet" }, `Sources: ${provider.sources.join(", ")} (reviewed ${provider.reviewed})`)))));
+}
+
+const providerPage = ({ providers, comparison, record, account_checks }) => providers.length ? [coderOffer(providers), addButton(),
   el("p", { className: "wide quiet" }, "Quotas are the limits in your configuration, minus what this repository used. "
     + "Use elsewhere is not counted."), byTier(providers), comparePage(providers, comparison, record),
-] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), coderOffer(providers), addButton()];
+  accountChecksSection(account_checks),
+] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), coderOffer(providers), addButton(), accountChecksSection(account_checks)];
 
 const RESULTS = { right_verdict: "judged correctly", missed_fault: "missed the fault", false_alarm: "saw a fault where there is none",
   passed: "solved", failed: "wrong result", timeout: "took too long", memory: "used too much memory" };

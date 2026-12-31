@@ -168,6 +168,7 @@ def routes_from(entries, key):
     # Groq limits each model by itself. A limit that covers all free models of an account together
     # cannot be expressed by separate quotas per route.
     for provider, name in SHARED_LIMIT.items():
-        if sum(route.provider == provider for route in routes) > 1:
-            raise ValueError(f"Configure at most one {name} route")
+        accounts = [route.account for route in routes if route.provider == provider]
+        if len(accounts) != len(set(accounts)):
+            raise ValueError(f"Configure at most one {name} route per account")
     return routes

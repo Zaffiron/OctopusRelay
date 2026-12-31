@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request as HttpRequest, build_opener
 
-from . import benchmark, coder, goal, local_server
+from . import account_checks, benchmark, coder, goal, local_server
 from .controller import Coding, controller
 from .folders import browse, choose_in_window, has_folder_window, open_folder
 from .phone import Phone
@@ -415,7 +415,8 @@ class Dashboard(ThreadingHTTPServer):
                 comparison = benchmark.latest(app)
                 if comparison:
                     comparison.update(self.runs_in(number).state(comparison["id"]))
-                return {"now": app.router.clock(), "comparison": comparison, "record": benchmark.record(app), "providers": [
+                return {"now": app.router.clock(), "comparison": comparison, "record": benchmark.record(app),
+                        "account_checks": account_checks.payload(), "providers": [
                     {**route, "entry": entries.get(route["key"]), "server": servers.get(route["key"])} for route in provider_list(app)]}
         if path == "comparison" and method == "POST":
             with self.view(number, self.load_routes()) as app:

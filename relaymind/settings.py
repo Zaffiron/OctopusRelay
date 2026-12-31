@@ -83,7 +83,7 @@ class Settings:
         if key and (not isinstance(key, str) or not key.isascii() or not key.isprintable() or " " in key):
             raise ValueError("An API key has no spaces or special characters")
         routes = routes_from(entries, self.key)
-        Router(None, routes)  # Checks what the routes have to be together, such as one account per provider.
+        Router(None, routes)  # Checks what the routes have to be together.
         if name and not key and not self.key(name):
             raise ValueError("Enter the API key of this service")
         if name and key:

@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
+from relaymind.account_checks import PROVIDERS
 from relaymind.cloud_config import KEY_NAMES
 from relaymind.controller import controller
 from relaymind.dashboard import Dashboard, ask_running, open_app, provider_list, stop_running
@@ -279,7 +280,7 @@ class AppTests(AppCase):
 
         before = files["services.json"].read_text()
         for entry, message in ((self.entry(model="groq/compound"), "Unsupported"), (self.entry(), "once"),
-                               (self.entry("other", account="second"), "one account"), (self.entry("other", api_key=secret), "Unknown setting"),
+                               (self.entry("other", api_key=secret), "Unknown setting"),
                                (self.entry("other", pricing={}), "Missing review"), ([], "Unknown setting")):
             with self.subTest(message=message):
                 self.assertIn(message, self.ask("POST", "/api/services", {"entry": entry}, status=400)["error"])
@@ -292,6 +293,9 @@ class AppTests(AppCase):
         self.ask("POST", "/api/services/remove", {"service": name})
         self.assertEqual([route["model"] for route in self.services()], ["openai/gpt-oss-120b"])
         self.ask("POST", "/api/services/remove", {"service": name}, status=400)
+        second = "groq/second/other"
+        self.ask("POST", "/api/services", {"entry": self.entry("other", account="second")})
+        self.assertIn(second, [route["key"] for route in self.services()])
 
     def test_a_stopped_service_can_be_used_again_but_a_waiting_time_stays(self):
         adapters = [ScriptedAdapter(ProviderError(401)), ScriptedAdapter(ProviderError(429, retry_after=60))]
@@ -635,6 +639,12 @@ class ProviderTests(DashboardCase):
             app.run(1)
         self.start()
         data = self.ask("GET", "/api/folders/0/providers")
+        checks = data["account_checks"]
+        self.assertEqual(checks["stats"]["total"], len(PROVIDERS))
+        self.assertEqual(checks["stats"]["current"] + checks["stats"]["proposed"], len(PROVIDERS))
+        self.assertIn("separate OS user", " ".join(checks["advice"]))
+        self.assertEqual({method["key"]: method["count"] for method in checks["stats"]["methods"]}["phone"], 3)
+        self.assertEqual(len(checks["providers"]), len(PROVIDERS))
         found = {route["provider"]: route for route in data["providers"]}
         self.assertEqual([route["provider"] for route in data["providers"]][:3], ["refused", "limited", "used"])
         self.assertEqual(found["used"]["accepts"], ["open", "public", "private"])

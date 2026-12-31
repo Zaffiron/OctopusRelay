@@ -190,14 +190,15 @@ class RoutingTests(unittest.TestCase):
                 app.run(pid)
                 self.assertEqual(self.tasks(app, pid)[0]["state"], "COMMITTED")
 
-    def test_one_account_and_distinct_models_per_provider(self):
+    def test_distinct_models_and_accounts_per_provider(self):
         one = self.route("provider", ScriptedAdapter())
         other = replace(one, model="other", free_models=frozenset({"other"}))
         with self.app(one, other):
             pass
-        for routes in ((one, one), (one, replace(other, account="second"))):
-            with self.assertRaises(ValueError), self.app(*routes):
-                pass
+        with self.app(one, replace(one, account="second")):
+            pass
+        with self.assertRaises(ValueError), self.app(one, one):
+            pass
 
     def test_repeated_429s_wait_longer_each_time(self):
         adapter = ScriptedAdapter(*[ProviderError(429, retry_after=2)] * 5)

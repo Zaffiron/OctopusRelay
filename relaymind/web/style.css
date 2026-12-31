@@ -146,6 +146,12 @@ dialog:has(.changes) { width: min(64rem, calc(100vw - 2rem)); }
   border-radius: .5rem; background: var(--panel); }
 .compare h2, .compare h3 { margin: 0; }
 .compare h3 { margin-top: .75rem; font-size: .875rem; }
+.account-checks .method-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
+.account-checks .stat { display: grid; gap: .125rem; padding: .5rem .75rem; border: 1px solid var(--line);
+  border-radius: .5rem; background: var(--page); }
+.account-checks .stat strong { font-size: 1.25rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+.account-checks .stat span { font-size: .8125rem; color: var(--quiet); }
+.account-checks details details { margin: .25rem 0 .25rem 1rem; }
 table { width: 100%; border-collapse: collapse; font-size: .875rem; font-variant-numeric: tabular-nums; }
 th, td { padding: .5rem 1rem .5rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 thead th { color: var(--quiet); font-weight: 400; }

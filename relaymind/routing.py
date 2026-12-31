@@ -30,9 +30,6 @@ class Router:
         routes = tuple(routes)
         if len({r.key for r in routes}) != len(routes):
             raise ValueError("Configure each model of a provider once")
-        # Several accounts at one provider would be a way around its limits.
-        if len({(r.provider, r.account) for r in routes}) != len({r.provider for r in routes}):
-            raise ValueError("Configure at most one account per provider")
         if any(not value or "/" in value
                for route in routes for value in (route.provider, route.account)):
             raise ValueError("Provider and account identifiers must be nonempty and contain no slash")

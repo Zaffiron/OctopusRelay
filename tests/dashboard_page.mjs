@@ -16,6 +16,15 @@ export default async ({ page }) => {
   for (const part of [" of 100 per minute", "public, private and confidential data", "Priority"])
     if (!text.includes(part)) throw new Error(`Missing "${part}" in: ${text}`);
   if (/\[object|undefined|NaN/.test(text)) throw new Error(text);
+  const checks = page.locator(".account-checks");
+  await checks.getByRole("heading", { name: "Account checks" }).waitFor();
+  await checks.getByRole("heading", { name: "Shared machine and building rules" }).waitFor();
+  const checksText = await checks.innerText();
+  for (const part of ["providers listed", "Phone number or SMS verification", "Show each provider's checks"])
+    if (!checksText.includes(part)) throw new Error(`Missing "${part}" in: ${checksText}`);
+  await checks.getByText("Show each provider's checks").click();
+  await checks.getByText("Gonka Broker (gonkabroker)").waitFor();
+  if (/\[object|undefined|NaN/.test(await checks.innerText())) throw new Error(await checks.innerText());
   // The simulated models approve everything and write nothing useful: half of the reviews are right.
   const compare = page.locator(".compare");
   await compare.getByRole("button", { name: /^Compare/ }).click();

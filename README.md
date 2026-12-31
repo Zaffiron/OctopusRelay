@@ -343,9 +343,8 @@ keep secrets out of objectives. Only the objective and classification go to the
 adapter.
 
 The SQLite ledger reserves capacity before dispatch and reconciles actual usage
-when reported. Quotas are rolling windows scoped to a route within a repository,
-with one account per provider. Interrupted requests consume their
-estimated usage conservatively. A request refused with a 429 counts as a request but
+when reported. Quotas are rolling windows scoped to a route within a repository.
+Interrupted requests consume their estimated usage conservatively. A request refused with a 429 counts as a request but
 uses no tokens. Partial provider output stays in local SQLite
 as a bounded draft and stays outside checkpoints and events.
 
@@ -399,6 +398,15 @@ the check and a review. The coder has to be set up first, as its README says.
 The model server runs in Windows, and Octopus Relay in WSL, which by default has a `127.0.0.1` of its own. If nothing
 listens on the port in WSL, requests go through `curl.exe`, a part of Windows. The server stays closed to
 the network. This also works for any other local model server in Windows.
+
+### Account identity checks
+
+`python3 -m relaymind.account_checks` lists the account checks each provider documents and
+how collaborators can keep accounts separate on shared machines and buildings. The
+**AI services** page shows the same counts, shared-machine rules and each provider's
+checks under **Account checks**. Use `--provider ID` for one service, `--methods` to group
+by method, `--json` for machine-readable data, or `--current` / `--proposed` to filter.
+The generated reference is [docs/provider-account-checks.md](docs/provider-account-checks.md).
 
 ## Free AI services and local models
 
@@ -559,8 +567,8 @@ A service can always be used for the levels below its own too. You decide at eac
   about 1,500 tokens more for its instructions. If that exceeds a per-minute token
   quota, set the daily quota instead and let the provider's 429 pace the requests.
 - Groq may have several entries, one per model, because it counts each model's limits
-  separately (seen in its response headers on 2026-12-29). OpenRouter, Requesty and Vaaya may have one each, because
-  their free models share a limit. Use one account per provider. Larger priority values are preferred. Set quotas
+  separately (seen in its response headers on 2026-12-29). OpenRouter, Requesty and Vaaya may have one per account, because
+  their free models share a limit. Larger priority values are preferred. Set quotas
   conservatively for the account's other usage. Set the prompt token limit to
   a verified upper bound for the allowed input bytes, including the system
   message and chat framing. The adapter reserves that bound plus the configured
