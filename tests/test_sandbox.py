@@ -184,13 +184,14 @@ with socket.create_server(("localhost", 0)) as own:
 
     def test_no_privileges_or_new_namespaces(self):
         self.passes("""
-import ctypes, os
+import os
+assert sorted(os.listdir("/proc/self/fd")) in (["0", "1", "2", "3"],), os.listdir("/proc/self/fd")
+import ctypes
 status = open("/proc/self/status").read()
 assert "CapEff:\\t0000000000000000" in status and "CapBnd:\\t0000000000000000" in status
 assert "NoNewPrivs:\\t1" in status and "Seccomp:\\t2" in status
 assert os.getuid() == 1000
 assert ctypes.CDLL(None).unshare(0x10000000) == -1
-assert sorted(os.listdir("/proc/self/fd")) in (["0", "1", "2", "3"],), os.listdir("/proc/self/fd")
 """)
 
     def test_output_keeps_its_order(self):

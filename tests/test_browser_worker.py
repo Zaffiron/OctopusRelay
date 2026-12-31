@@ -397,6 +397,15 @@ class BrowserWorkerTests(unittest.TestCase):
                 call_worker(config(), prompt="test")
         self.assertEqual(raised.exception.status, 502)
 
+    @unittest.skipUnless(os.environ.get("OCTOPUS_RELAY_TEST_WINDOWS_WORKER"),
+                         "Set OCTOPUS_RELAY_TEST_WINDOWS_WORKER to test the WSL to Windows worker pipe")
+    def test_windows_worker_pipe_round_trip(self):
+        raw = config()
+        raw["browser"] = "not-a-browser"
+        with self.assertRaises(ProviderError) as raised:
+            call_worker(raw, prompt="x")
+        self.assertEqual(raised.exception.status, 403)
+
     def test_profile_lock_blocks_concurrent_access_and_releases(self):
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory) / "browser-profile"

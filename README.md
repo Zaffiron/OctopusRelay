@@ -907,3 +907,19 @@ python3 -m unittest -v
 
 The project configuration runs each affected Python test file with
 `python3 -m unittest`. Run the full discovery suite before opening a PR.
+Environment-dependent tests skip when their prerequisite is absent (Tailscale is
+mocked in phone tests, the folder-window test patches the WSL check, and the
+sandbox suite skips without bubblewrap). GitHub Actions runs the suite on Linux
+for Python 3.10, 3.12 and 3.14.
+
+To run the real browser checks on Windows, install Playwright once and point the
+fixture at an installed Chromium browser:
+
+```powershell
+py -3 -m pip install playwright
+$env:OCTOPUS_RELAY_TEST_CHROMIUM = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+py -3 -m unittest tests.test_browser_worker -v
+```
+
+On WSL with Windows Python and Playwright, the worker pipe check runs with
+`OCTOPUS_RELAY_TEST_WINDOWS_WORKER=1` in the environment.

@@ -50,9 +50,15 @@ class PhoneCase(AppCase):
         self.tools = self.home / "tools"
         self.tools.mkdir()
         self.connect()
-        (self.tools / "tailscale").write_text(TAILSCALE)
-        (self.tools / "tailscale").chmod(0o755)
-        os.environ["PATH"] = f"{self.tools}:{os.environ['PATH']}"
+        fake = self.tools / "tailscale"
+        fake.write_text(TAILSCALE)
+        fake.chmod(0o755)
+        patcher = patch.object(phone, "program", return_value=str(fake))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = f"{self.tools}:{old_path}"
+        self.addCleanup(lambda: os.environ.__setitem__("PATH", old_path))
 
     def connect(self, name=NAME, state="Running", magic=True):
         (self.tools / "status").write_text(json.dumps({

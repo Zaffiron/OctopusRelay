@@ -522,8 +522,9 @@ class AppTests(AppCase):
 
     def test_the_folder_window_of_windows(self):
         self.begin()
-        self.assertFalse(self.ask("GET", "/api/state")["folder_window"])
-        self.ask("POST", "/api/folders/choose", {}, status=404)
+        with patch("relaymind.repository.release", return_value="Linux"):
+            self.assertFalse(self.ask("GET", "/api/state")["folder_window"])
+            self.ask("POST", "/api/folders/choose", {}, status=404)
         tools = self.home / "tools"
         tools.mkdir()
         (tools / "wslpath").write_text(f"""#!/bin/sh
