@@ -1,5 +1,9 @@
 import json
+import os
 import shutil
+import shlex
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -89,6 +93,145 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(judged(False, games()), [(wanted[0], False), (wanted[1], True)])
         self.assertEqual(judged(True, games(won=0, lost=30, broke=1))[2:], [(goal.HARD_TO_WIN, False), (goal.STURDY, False)])
         self.assertEqual(judged(True, games(won=0, lost=0, unclear="Victory"))[1:], [(wanted[1], True), (goal.CLEAR_END, False)])
+
+
+class StabilityTests(unittest.TestCase):
+    def assert_stability(self, count, broken):
+        answer = json.dumps({"seen": "s", "summary": "s", "results": [{"number": 1, "evidence": "e", "met": True}]}).encode()
+        missing = goal.missing(goal.parse_check(answer, ["It is a game"], count))
+        self.assertEqual([item["requirement"] for item in missing], [goal.STURDY] if broken else [])
+        if broken:
+            self.assertIn(count["error"][-300:], missing[0]["evidence"])
+
+    @staticmethod
+    def outcome(status, text):
+        return tryout.sandbox.Outcome(status, 1 if status == "failed" else 0 if status == "passed" else None, 0, text.encode(), False)
+
+    def test_thoughtless_crashes_reject_stability_even_when_random_games_finish(self):
+        asked = plan(signs=["You win"])
+        crash = self.outcome("failed", "RuntimeError: thoughtless crash")
+        loss = self.outcome("passed", "You lose")
+        with patch.object(tryout, "GAMES", 30), patch.object(tryout, "THOUGHTLESS_GAMES", 5):
+            outcomes = iter([crash] * 5 + [loss] * 30)
+            count, _ = tryout._play(asked, lambda *_: next(outcomes))
+        self.assertEqual((count["broke"], count["thoughtless"], count["thoughtless_won"]), (5, 5, 0))
+        self.assertEqual((count["played"], count["won"], count["lost"]), (30, 0, 30))
+        self.assertEqual(count["error"], "RuntimeError: thoughtless crash")
+        self.assert_stability(count, True)
+
+    def test_random_losses_and_incomplete_games_are_not_crashes(self):
+        asked = plan(signs=["You win"])
+        for status, output, ending in (("passed", "You lose", "lost"), ("timeout", "still playing", "open"),
+                                       ("failed", "EOFError: EOF when reading a line", "open"),
+                                       ("failed", "RuntimeError: random crash", "broke")):
+            with self.subTest(status=status, output=output):
+                outcomes = iter([self.outcome(status, output)] * 2)
+                with patch.object(tryout, "GAMES", 1), patch.object(tryout, "THOUGHTLESS_GAMES", 1):
+                    count, _ = tryout._play(asked, lambda *_: next(outcomes))
+                self.assertEqual((count["played"], count["won"], count["lost"], count["broke"]),
+                                 (1, 0, int(ending == "lost"), 2 * int(ending == "broke")))
+                self.assert_stability(count, ending == "broke")
+
+    @unittest.skipUnless(os.name == "posix", "The careful player polls POSIX pipes")
+    def test_careful_child_exit_is_measured_even_without_reacting(self):
+        # Run only our tiny, deterministic fixtures, not a model-generated command.
+        for body, reacted, won, broke in (
+            ("raise RuntimeError('early crash')", 0, 0, 1),
+            ("input('choose> '); raise RuntimeError('late crash')", 1, 0, 1),
+            ("input('choose> '); print('You win'); raise RuntimeError('after win')", 1, 0, 1),
+            ("input('choose> '); print('You win')", 1, 1, 0),
+            ("input('choose> '); print('You lose')", 1, 0, 0),
+            ("input('choose> '); raise EOFError('entries ran out')", 1, 0, 0),
+            ("input('choose> '); import time; time.sleep(10)", 1, 0, 0),
+        ):
+            with self.subTest(body=body):
+                asked = plan(runs=[{"command": shlex.join([sys.executable, "-c", body])}],
+                             won="You win", reactions=[["choose", "hit"]])
+
+                def start(command, entered, seconds):
+                    argv = shlex.split(command)
+                    self.assertEqual(argv[0], "python3")  # The production command runs inside the Linux sandbox.
+                    result = subprocess.run([sys.executable, *argv[1:]], input=entered.encode(), stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, timeout=seconds)
+                    return self.outcome("failed" if result.returncode else "passed", result.stdout.decode())
+
+                with patch.object(tryout, "CAREFUL_GAMES", 1), patch.object(tryout, "CAREFUL_SECONDS", 4):
+                    count = tryout._play_carefully(asked, start)
+                self.assertEqual((count["careful"], count["careful_won"], count["broke"]), (reacted, won, broke))
+                if broke:
+                    self.assertIn("RuntimeError", count["error"])
+                self.assert_stability(games(**count), bool(broke))
+
+    def test_carry_out_adds_crashes_instead_of_replacing_them(self):
+        asked = plan(reactions=[["choose", "hit"]], won="You win")
+        # Demonstration runs: good twice, thoughtless and mistaken. Then batch thoughtless/random and careful.
+        outcomes = iter([self.outcome("failed", "good crash"), self.outcome("passed", "You lose"),
+                         self.outcome("failed", "thoughtless crash"), self.outcome("failed", "mistaken crash"),
+                         self.outcome("failed", "batch thoughtless crash"), self.outcome("passed", "You lose")])
+        with patch.object(tryout, "_source", return_value='print("You win")'), \
+             patch.object(tryout.sandbox, "run", side_effect=lambda *args, **kwargs: next(outcomes)), \
+             patch.object(tryout, "GAMES", 1), patch.object(tryout, "THOUGHTLESS_GAMES", 1), \
+             patch.object(tryout, "_play_carefully", return_value={"careful": 1, "careful_won": 0,
+                                                                   "broke": 1, "error": "careful crash", "game": ""}):
+            count = tryout.carry_out(None, None, asked)["games"]
+        self.assertEqual((count["broke"], count["played"], count["lost"]), (5, 1, 1))
+        self.assert_stability(count, True)
+
+    def test_successful_careful_games_keep_an_earlier_crash(self):
+        asked = plan(reactions=[["choose", "hit"]], won="You win")
+        outcomes = iter([self.outcome("passed", "You lose")] * 4 +
+                        [self.outcome("failed", "earlier crash"), self.outcome("passed", "You lose")])
+        with patch.object(tryout, "_source", return_value='print("You win")'), \
+             patch.object(tryout.sandbox, "run", side_effect=lambda *args, **kwargs: next(outcomes)), \
+             patch.object(tryout, "GAMES", 1), patch.object(tryout, "THOUGHTLESS_GAMES", 1), \
+             patch.object(tryout, "_play_carefully", return_value={"careful": 1, "careful_won": 1,
+                                                                   "broke": 0, "error": "", "game": ""}):
+            count = tryout.carry_out(None, None, asked)["games"]
+        self.assertEqual((count["broke"], count["error"], count["careful_won"]), (1, "earlier crash", 1))
+        self.assert_stability(count, True)
+
+    def test_batch_crashes_keep_the_best_diagnostic(self):
+        asked = plan(signs=["You win"])
+        traceback = 'Traceback (most recent call last):\n  File "game.py", line 4\nRuntimeError: thoughtless crash'
+        for outputs in (["game stopped", traceback, " ", "game stopped again"],
+                        [traceback, "", "RuntimeError: later crash", "long menu " * 100]):
+            with self.subTest(outputs=outputs):
+                outcomes = iter(self.outcome("failed", error) for error in outputs)
+                with patch.object(tryout, "THOUGHTLESS_GAMES", 2), patch.object(tryout, "GAMES", 2):
+                    count, _ = tryout._play(asked, lambda *_: next(outcomes))
+                self.assertEqual((count["broke"], count["error"]), (4, traceback))
+                self.assert_stability(count, True)
+
+    def test_careful_crashes_keep_the_best_diagnostic(self):
+        asked = plan(reactions=[["choose", "hit"]])
+        # Portable test of the runner's reporting, even on systems without POSIX pipes.
+        error = "RuntimeError: careful crash"
+        outputs = ["unknown failure", "x" * 600 + "\n" + error, " ", "game stopped again"]
+        outcomes = [{"status": "failed", "reacted": False, "won": False, "output": text} for text in outputs]
+        result = self.outcome("passed", json.dumps({"outcomes": outcomes, "game": ""}))
+        count = tryout._play_carefully(asked, lambda *_: result)
+        self.assertEqual(count["broke"], 4)
+        self.assertEqual(count["error"], outputs[1][-500:])
+        self.assert_stability(games(**count), True)
+
+    def test_merging_crashes_keeps_the_best_diagnostic(self):
+        asked = plan(reactions=[["choose", "hit"]], won="You win")
+        traceback = "Traceback (most recent call last):\nRuntimeError: crash"
+        for batch, careful, demo in ((traceback, "careful stopped", " "),
+                                      ("batch stopped", traceback, " "),
+                                      ("batch stopped", " ", traceback)):
+            with self.subTest(batch=batch, careful=careful, demo=demo):
+                outcomes = iter([self.outcome("failed", demo)] * 2 +
+                                [self.outcome("passed", "You lose")] * 2 +
+                                [self.outcome("failed", batch), self.outcome("passed", "You lose")])
+                with patch.object(tryout, "_source", return_value='print("You win")'), \
+                     patch.object(tryout.sandbox, "run", side_effect=lambda *args, **kwargs: next(outcomes)), \
+                     patch.object(tryout, "GAMES", 1), patch.object(tryout, "THOUGHTLESS_GAMES", 1), \
+                     patch.object(tryout, "_play_carefully", return_value={"careful": 0, "careful_won": 0,
+                                                                           "broke": 1, "error": careful, "game": ""}):
+                    count = tryout.carry_out(None, None, asked)["games"]
+                self.assertEqual((count["broke"], count["error"]), (4, traceback))
+                self.assert_stability(count, True)
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "bubblewrap is not installed, so trying results out is NOT tested")
