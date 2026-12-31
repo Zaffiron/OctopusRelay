@@ -138,6 +138,84 @@ Only checks stated in the provider reviews in this repository or the open provid
 - Shared machines: This is the shared computer's model server, not a provider account. Keep each collaborator's Relay config separate if they should not share projects or quotas.
 - Sources: docs/decisions/2026-12-29-local-model.md (reviewed 2026-12-29)
 
+### dl.new (`dlnew`)
+
+- Status: current; tier: private
+- Account: GitHub sign-in and dl_sk_ key; one Free account per person.
+- Confirmed checks:
+  - Sign in with GitHub; terms reviewed say one Free account per person.
+  - No card and no overage; 10M DeepSeek tokens a week, reset Monday 00:00 UTC.
+  - Only deepseek/deepseek-v4.1-flash-1214 accepted.
+- Shared machines: Each collaborator should use their own GitHub account and dl.new key. Do not share one Free account.
+- Sources: https://dl.new/free (reviewed 2026-12-30)
+
+### Cloudflare Workers AI (`cloudflare`)
+
+- Status: current; tier: open
+- Account: Cloudflare account ID and API token; Workers Free account with no paid billing method.
+- Confirmed checks:
+  - Account ID goes in the route's account field; token is CLOUDFLARE_API_TOKEN or an accepted alias.
+  - Use a Workers Free account with no paid billing method; 10,000 neurons a day reset at 00:00 UTC.
+  - Paid-plan-only models are excluded; one route per Cloudflare account for shared neurons.
+  - Privacy is rated open only: advertising-sharing exceptions remain in Cloudflare's general policy, so private routing is rejected.
+- Shared machines: Use a separate Cloudflare account and token per collaborator; never share the account ID/token.
+- Sources: https://developers.cloudflare.com/workers-ai/platform/pricing/ (reviewed 2026-12-30)
+
+### OrcaRouter (`orcarouter`)
+
+- Status: current; tier: private
+- Account: Account API key; free models end in -free and never fall back to a paid model.
+- Confirmed checks:
+  - No prompt/output storage or training per reviewed terms; usage metadata is kept.
+  - Free tier: 50 requests a day; account that never topped up has an undocumented prompt cap.
+  - Relay requires reported zero cost; only one OrcaRouter route per account.
+- Shared machines: Use a separate OrcaRouter account/key per collaborator; do not share a topped-up account.
+- Sources: https://www.orcarouter.ai (reviewed 2026-12-30)
+
+### OpenTyphoon (`opentyphoon`)
+
+- Status: current; tier: public
+- Account: Playground API key; no signup identity check documented.
+- Confirmed checks:
+  - Accepted free text models: typhoon-v2.5-30b-a3b-instruct and typhoon-v2.1-12b-instruct.
+  - Terms reviewed: API is free and collects usage data to improve the model/API, never shared with third parties.
+  - Free limits: 200 requests a minute and 5 a second per model; reports tokens but no cost.
+- Shared machines: Use a separate OpenTyphoon key per collaborator; data is collected and may be used to improve the service.
+- Sources: https://docs.opentyphoon.ai/en/ (reviewed 2026-12-30)
+
+### Runcrate (`runcrate`)
+
+- Status: current; tier: open
+- Account: API key; needs a GitHub account at least 30 days old.
+- Confirmed checks:
+  - Terms reviewed: needs a GitHub account at least 30 days old; weekly free allowance resets Monday 00:00 UTC.
+  - Free requests go to third-party providers under their own terms; no upstream zero-retention guarantee.
+  - Turn Extra usage off and keep no balance; Relay requires zero cost from X-LLM-Cost or usage.cost.
+- Shared machines: Each collaborator needs their own 30-day GitHub account and Runcrate key; keep Extra usage off.
+- Sources: https://www.runcrate.ai/inference/free (reviewed 2026-12-30)
+
+### FLOPMesh (`flopmesh`)
+
+- Status: current; tier: open
+- Account: Free key from the FLOPMesh index (FLOPMESH_KEY).
+- Confirmed checks:
+  - Free key from its index; no signup identity check documented.
+  - Testnet sessions leave public traces: turn times, work amounts and fingerprints of prompts/replies.
+  - Accepted zero-priced Qwen models only; 30 requests a minute; one route per account.
+- Shared machines: Use a separate FLOPMesh key per collaborator; prompts/replies leave public traces.
+- Sources: https://flopmesh.com/broker (reviewed 2026-12-30)
+
+### deRouter (`derouter`)
+
+- Status: current; tier: open
+- Account: No key for anonymous free messages; limited per IP address.
+- Confirmed checks:
+  - Anonymous free messages need no Authorization header and no key.
+  - 10 messages a day per IP address and 6 a minute, sharing a daily budget that resets 00:00 UTC.
+  - Only default model coder3101/gemma-4-31B-it-heretic-TEE; Relay checks x-derouter-model and zero cost.
+- Shared machines: Same-building/shared-NAT collaborators share the same outbound IP and therefore the 10-a-day anonymous budget. There is no per-person key to separate them.
+- Sources: https://derouter.app/docs (reviewed 2026-12-30)
+
 ### Browser workers (browser-*) (`browser`)
 
 - Status: current; tier: varies
@@ -151,83 +229,6 @@ Only checks stated in the provider reviews in this repository or the open provid
 - Sources: PR #36 README, docs/decisions/2026-12-31-browser-workers.md (reviewed 2026-12-31)
 
 ## Proposed providers (open PRs)
-
-### dl.new (`dlnew`)
-
-- Status: proposed (PR #34); tier: private
-- Account: GitHub sign-in and dl_sk_ key; one Free account per person.
-- Confirmed checks:
-  - Sign in with GitHub; terms reviewed say one Free account per person.
-  - No card and no overage; 10M DeepSeek tokens a week, reset Monday 00:00 UTC.
-  - Only deepseek/deepseek-v4.1-flash-1214 accepted.
-- Shared machines: Each collaborator should use their own GitHub account and dl.new key. Do not share one Free account.
-- Sources: https://dl.new/free (reviewed 2026-12-30)
-
-### Cloudflare Workers AI (`cloudflare`)
-
-- Status: proposed (PR #34); tier: private
-- Account: Cloudflare account ID and API token; Workers Free account with no paid billing method.
-- Confirmed checks:
-  - Account ID goes in the route's account field; token is CLOUDFLARE_API_TOKEN or an accepted alias.
-  - Use a Workers Free account with no paid billing method; 10,000 neurons a day reset at 00:00 UTC.
-  - Paid-plan-only models are excluded; one route per Cloudflare account for shared neurons.
-- Shared machines: Use a separate Cloudflare account and token per collaborator; never share the account ID/token.
-- Sources: https://developers.cloudflare.com/workers-ai/platform/pricing/ (reviewed 2026-12-30)
-
-### OrcaRouter (`orcarouter`)
-
-- Status: proposed (PR #34); tier: private
-- Account: Account API key; free models end in -free and never fall back to a paid model.
-- Confirmed checks:
-  - No prompt/output storage or training per reviewed terms; usage metadata is kept.
-  - Free tier: 50 requests a day; account that never topped up has an undocumented prompt cap.
-  - Relay requires reported zero cost; only one OrcaRouter route per account.
-- Shared machines: Use a separate OrcaRouter account/key per collaborator; do not share a topped-up account.
-- Sources: https://www.orcarouter.ai (reviewed 2026-12-30)
-
-### OpenTyphoon (`opentyphoon`)
-
-- Status: proposed (PR #34); tier: public
-- Account: Playground API key; no signup identity check documented.
-- Confirmed checks:
-  - Accepted free text models: typhoon-v2.5-30b-a3b-instruct and typhoon-v2.1-12b-instruct.
-  - Terms reviewed: API is free and collects usage data to improve the model/API, never shared with third parties.
-  - Free limits: 200 requests a minute and 5 a second per model; reports tokens but no cost.
-- Shared machines: Use a separate OpenTyphoon key per collaborator; data is collected and may be used to improve the service.
-- Sources: https://docs.opentyphoon.ai/en/ (reviewed 2026-12-30)
-
-### Runcrate (`runcrate`)
-
-- Status: proposed (PR #34); tier: open
-- Account: API key; needs a GitHub account at least 30 days old.
-- Confirmed checks:
-  - Terms reviewed: needs a GitHub account at least 30 days old; weekly free allowance resets Monday 00:00 UTC.
-  - Free requests go to third-party providers under their own terms; no upstream zero-retention guarantee.
-  - Turn Extra usage off and keep no balance; Relay requires zero cost from X-LLM-Cost or usage.cost.
-- Shared machines: Each collaborator needs their own 30-day GitHub account and Runcrate key; keep Extra usage off.
-- Sources: https://www.runcrate.ai/inference/free (reviewed 2026-12-30)
-
-### FLOPMesh (`flopmesh`)
-
-- Status: proposed (PR #34); tier: open
-- Account: Free key from the FLOPMesh index (FLOPMESH_KEY).
-- Confirmed checks:
-  - Free key from its index; no signup identity check documented.
-  - Testnet sessions leave public traces: turn times, work amounts and fingerprints of prompts/replies.
-  - Accepted zero-priced Qwen models only; 30 requests a minute; one route per account.
-- Shared machines: Use a separate FLOPMesh key per collaborator; prompts/replies leave public traces.
-- Sources: https://flopmesh.com/broker (reviewed 2026-12-30)
-
-### deRouter (`derouter`)
-
-- Status: proposed (PR #34); tier: open
-- Account: No key for anonymous free messages; limited per IP address.
-- Confirmed checks:
-  - Anonymous free messages need no Authorization header and no key.
-  - 10 messages a day per IP address and 6 a minute, sharing a daily budget that resets 00:00 UTC.
-  - Only default model coder3101/gemma-4-31B-it-heretic-TEE; Relay checks x-derouter-model and zero cost.
-- Shared machines: Same-building/shared-NAT collaborators share the same outbound IP and therefore the 10-a-day anonymous budget. There is no per-person key to separate them.
-- Sources: https://derouter.app/docs (reviewed 2026-12-30)
 
 ### AxForge (`axforge`)
 

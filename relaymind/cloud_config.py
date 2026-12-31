@@ -6,9 +6,10 @@ import os
 import re
 from pathlib import Path
 
-from .cloud_adapters import (GeminiAdapter, GroqAdapter, KiloAdapter, LocalAdapter, MunitoAdapter, OpenRouterAdapter, RequestyAdapter,
-                             VaayaAdapter, ZaiAdapter, ZroAdapter)
-from .providers import PolicyEvidence, Quota, Route
+from .cloud_adapters import (CloudflareAdapter, DeRouterAdapter, DlNewAdapter, FlopMeshAdapter, GeminiAdapter, GroqAdapter,
+                             KiloAdapter, LocalAdapter, MunitoAdapter, OpenRouterAdapter, OpenTyphoonAdapter, OrcaRouterAdapter,
+                             RequestyAdapter, RuncrateAdapter, VaayaAdapter, ZaiAdapter, ZroAdapter)
+from .providers import CLASSIFICATIONS, PolicyEvidence, Quota, Route
 from .browser_adapter import BrowserAdapter
 from .browser_worker import origin
 
@@ -27,6 +28,37 @@ MUNITO_FREE_MODELS = {"deepseek-ai/deepseek-v4.1-flash-1214"}
 KILO_FREE_MODEL = re.compile(r"(?!(?:nvidia|openrouter|kilo-auto)/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
 ZRO_FREE_MODELS = {"deepseek-v4.1-flash"}
 VAAYA_FREE_MODEL = re.compile(r"(?!vaaya/)[a-z0-9_.-]+/[a-z0-9_.-]+:free", re.IGNORECASE)
+# dl.new's free plan serves only DeepSeek V4.1 Flash 1214.
+DLNEW_FREE_MODELS = {"deepseek/deepseek-v4.1-flash-1214"}
+# Workers AI's free allocation covers text models unless Cloudflare lists them as requiring Workers Paid.
+CLOUDFLARE_FREE_MODELS = frozenset({
+    "@cf/aisingapore/gemma-sea-lion-v4-27b-it", "@cf/daily-co/phonellm-mini-alpha-2",
+    "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", "@cf/google/gemma-3-12b-it", "@cf/google/gemma-4-26b-a4b-it",
+    "@cf/ibm-granite/granite-4.0-h-micro", "@cf/meta/llama-2-7b-chat-fp16", "@cf/meta/llama-3-8b-instruct",
+    "@cf/meta/llama-3-8b-instruct-awq", "@cf/meta/llama-3.1-8b-instruct", "@cf/meta/llama-3.1-8b-instruct-awq",
+    "@cf/meta/llama-3.1-8b-instruct-fp8", "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    "@cf/meta/llama-3.1-70b-instruct-fp8-fast", "@cf/meta/llama-3.2-1b-instruct", "@cf/meta/llama-3.2-3b-instruct",
+    "@cf/meta/llama-3.2-11b-vision-instruct", "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/meta/llama-guard-3-8b",
+    "@cf/mistral/mistral-7b-instruct-v0.1", "@cf/mistral/mistral-7b-instruct-v0.2-lora",
+    "@cf/mistralai/mistral-small-3.1-24b-instruct", "@cf/moonshotai/kimi-k2.5",
+    "@cf/nvidia/nemotron-3-120b-a12b", "@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b",
+    "@cf/qwen/qwq-32b", "@cf/qwen/qwen2.5-coder-32b-instruct", "@cf/qwen/qwen3-30b-a3b-fp8",
+    "@cf/qwen/qwen3.8-27b", "@cf/swiss-ai/apertus-v1.5-8b", "@cf/utter-project/eurollm-9b-it",
+    "@cf/zai-org/glm-4.7-flash",
+})
+# OrcaRouter's free models end in -free and never fall back to a paid model. Its lineup rotates.
+ORCAROUTER_FREE_MODEL = re.compile(r"(?!orcarouter/)[a-z0-9_.-]+/[a-z0-9_.-]+-free", re.IGNORECASE)
+# The two text models on OpenTyphoon's free tier. OCR and speech models do not take chat requests.
+OPENTYPHOON_FREE_MODELS = {"typhoon-v2.5-30b-a3b-instruct", "typhoon-v2.1-12b-instruct"}
+# Runcrate's free weekly allowance covers these five open models only.
+RUNCRATE_FREE_MODELS = {"deepseek-ai/DeepSeek-V4.1-Flash", "zai-org/GLM-5.3-Flash", "zai-org/GLM-5.3",
+                        "openai/gpt-oss-120b", "Qwen/Qwen3.8-Flash"}
+# The zero-priced models the FLOPMesh testnet broker lists for its free GPUs.
+FLOPMESH_FREE_MODELS = {"qwen/qwen2.5-14b-instruct", "qwen/qwen3-14b", "qwen/qwen3-32b-fp8",
+                        "qwen/qwen3-4b", "qwen/qwen3-8b"}
+# Without a key, deRouter serves anonymous free messages only with its default model.
+DEROUTER_FREE_MODELS = {"coder3101/gemma-4-31B-it-heretic-TEE"}
 # Ollama passes models with "cloud" in their tag on to its own servers, so those are not local.
 LOCAL_MODEL = re.compile(r"(?!.*cloud)[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*(?::[a-z0-9_.-]+)?", re.IGNORECASE)
 OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
@@ -36,10 +68,27 @@ OPENROUTER_ENDPOINT = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)?")
 KEY_NAMES = {"groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY",
              "requesty": "REQUESTY_API_KEY", "vaaya": "VAAYA_API_KEY",
              "zai": "ZAI_API_KEY", "gemini": "GEMINI_API_KEY",
-             "munito": "MUNITO_API_KEY", "kilo": "KILO_API_KEY", "zro": "ZRO_API_KEY"}
+             "munito": "MUNITO_API_KEY", "kilo": "KILO_API_KEY", "zro": "ZRO_API_KEY",
+             "dlnew": "DL_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN",
+             "orcarouter": "ORCAROUTER_API_KEY", "opentyphoon": "OPENTYPHOON_API_KEY",
+             "runcrate": "RUNCRATE_API_KEY", "flopmesh": "FLOPMESH_KEY"}
+# Accepted spellings when a service's documentation uses another environment variable.
+KEY_ALIASES = {"dlnew": ("DLNEW_API_KEY",),
+               "cloudflare": ("CLOUDFLARE_API_KEY", "CLOUDFLARE_AUTH_TOKEN"), "flopmesh": ("FLOPMESH_API_KEY",)}
+# A provider with unresolved privacy terms cannot be configured above this classification.
+PRIVACY_CEILING = {"cloudflare": "open"}
+
+
+def key_names(provider):
+    """The environment names that may hold a key for this service, canonical first."""
+    canonical = KEY_NAMES.get(provider)
+    return () if canonical is None else (canonical, *KEY_ALIASES.get(provider, ()))
+
+
 # These count the free requests of all models of an account together, or do not say how they count.
 SHARED_LIMIT = {"openrouter": "OpenRouter", "requesty": "Requesty", "vaaya": "Vaaya", "zai": "Z.ai",
-                "kilo": "Kilo", "zro": "Zro"}
+                "kilo": "Kilo", "zro": "Zro", "cloudflare": "Cloudflare", "orcarouter": "OrcaRouter",
+                "runcrate": "Runcrate", "flopmesh": "FLOPMesh", "derouter": "deRouter"}
 
 
 def _config_route(entry, key):
@@ -59,6 +108,10 @@ def _config_route(entry, key):
         raise ValueError("Missing review of provider-enforced free-only billing")
     if not isinstance(privacy.reference, str) or not privacy.reference.strip():
         raise ValueError("Missing privacy review reference")
+    ceiling = PRIVACY_CEILING.get(provider)
+    if ceiling and (privacy.approved_classification not in CLASSIFICATIONS
+                    or CLASSIFICATIONS.index(privacy.approved_classification) > CLASSIFICATIONS.index(ceiling)):
+        raise ValueError(f"{provider} privacy is not verified above {ceiling}")
     if any(value is not None and (not isinstance(value, str) or not value.strip())
            for value in (privacy.subprocessors, privacy.region, privacy.deletion)):
         raise ValueError("Privacy review details must be nonempty text")
@@ -130,6 +183,27 @@ def _config_route(entry, key):
             raise ValueError("Browser routes require requested JSON")
         adapter_type = BrowserAdapter
         options = {"config": entry["browser"]}
+    elif provider == "dlnew" and model in DLNEW_FREE_MODELS:
+        adapter_type = DlNewAdapter
+        options = {}
+    elif provider == "cloudflare" and model in CLOUDFLARE_FREE_MODELS:
+        adapter_type = CloudflareAdapter
+        options = {"account": account}
+    elif provider == "orcarouter" and ORCAROUTER_FREE_MODEL.fullmatch(model):
+        adapter_type = OrcaRouterAdapter
+        options = {}
+    elif provider == "opentyphoon" and model in OPENTYPHOON_FREE_MODELS:
+        adapter_type = OpenTyphoonAdapter
+        options = {}
+    elif provider == "runcrate" and model in RUNCRATE_FREE_MODELS:
+        adapter_type = RuncrateAdapter
+        options = {}
+    elif provider == "flopmesh" and model in FLOPMESH_FREE_MODELS:
+        adapter_type = FlopMeshAdapter
+        options = {}
+    elif provider == "derouter" and model in DEROUTER_FREE_MODELS:
+        adapter_type = DeRouterAdapter
+        options = {}
     elif provider == "local" and LOCAL_MODEL.fullmatch(model):
         port = entry["port"]
         if type(port) is not int or not 0 < port < 65536:
@@ -140,7 +214,14 @@ def _config_route(entry, key):
         raise ValueError("Unsupported provider or model for zero-cost routing")
 
     def credential():
-        return key(KEY_NAMES[provider]) if provider in KEY_NAMES else "none"
+        names = key_names(provider)
+        if not names:
+            return "none"
+        for name in names:
+            value = key(name)
+            if value:
+                return value
+        return key(names[0])
 
     adapter = adapter_type(
         credential=credential, model=model,

@@ -10,7 +10,7 @@ import secrets
 import time
 from pathlib import Path
 
-from .cloud_config import KEY_NAMES, read_entries, routes_from
+from .cloud_config import key_names, read_entries, routes_from
 from .routing import Router
 
 ENTRY_FIELDS = {"provider", "account", "model", "endpoint", "port", "browser", "priority", "pricing", "privacy", "context_bytes",
@@ -79,12 +79,13 @@ class Settings:
             entries[places[0]] = entry
         else:
             entries.append(entry)
-        name = KEY_NAMES.get(entry.get("provider"))
+        names = key_names(entry.get("provider"))
+        name = names[0] if names else None
         if key and (not isinstance(key, str) or not key.isascii() or not key.isprintable() or " " in key):
             raise ValueError("An API key has no spaces or special characters")
         routes = routes_from(entries, self.key)
         Router(None, routes)  # Checks what the routes have to be together.
-        if name and not key and not self.key(name):
+        if names and not key and not any(self.key(candidate) for candidate in names):
             raise ValueError("Enter the API key of this service")
         if name and key:
             self.write("keys.json", {**self.read("keys.json", {}), name: key})
