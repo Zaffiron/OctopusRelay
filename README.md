@@ -524,7 +524,10 @@ leak into each other. Follow-up work is sent as the next controller request with
 its durable context, rather than relying on a website conversation as the
 source of truth. Browser support is experimental; website changes require a
 new recipe, and the account's free allowance must be re-reviewed.
-Do not add credentials or session URLs to the JSON.
+Do not add credentials or session URLs to the JSON; query strings and fragments
+are refused in the browser URL. Each profile is locked so two workers cannot use
+it at the same time, and unexpected dialogs, popups or cross-origin redirects
+stop the request.
 
 
 ## Free AI services and local models

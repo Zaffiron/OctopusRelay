@@ -21,6 +21,22 @@ from .repository import inside_windows
 SELECTORS = frozenset({"composer", "send", "answer", "complete", "busy", "quota",
                        "blocked", "paid", "free", "model"})
 BROWSER_NAMES = frozenset(BROWSERS) | {"auto", "chromium", "firefox", "webkit", "custom"}
+SENSITIVE_ENV_PARTS = frozenset({
+    "KEY", "KEYS", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD",
+    "CREDENTIAL", "CREDENTIALS", "PAT", "AUTH",
+})
+
+
+def worker_environment(environ=None):
+    """Keep secrets out of the browser process, including names ending in _KEY."""
+    environ = os.environ if environ is None else environ
+    kept = {}
+    for name, value in environ.items():
+        parts = {part for part in re.split(r"[^A-Z0-9]+", name.upper()) if part}
+        if parts & SENSITIVE_ENV_PARTS:
+            continue
+        kept[name] = value
+    return kept
 
 
 def browser_config(config):
@@ -29,9 +45,9 @@ def browser_config(config):
         raise ValueError("Invalid browser worker settings")
     url = urlsplit(config["url"])
     if (url.scheme != "https" or not url.hostname or url.username or url.password
-            or url.fragment or url.port not in (None, 443)
+            or url.query or url.fragment or url.port not in (None, 443)
             or not re.fullmatch(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", url.hostname)):
-        raise ValueError("A browser worker requires a reviewed HTTPS chat URL")
+        raise ValueError("A browser worker requires a reviewed HTTPS chat URL without query parameters")
     if config.get("browser", "auto") not in BROWSER_NAMES:
         raise ValueError("Unknown browser choice")
     if type(config.get("hardware_acceleration", False)) is not bool:
@@ -68,8 +84,7 @@ def call_worker(config, *, prompt=None, login=False):
     if prompt is not None:
         job["prompt"] = prompt
     # No API key or prompt on the command line. No shell. No browser-driver output in logs.
-    env = {name: value for name, value in os.environ.items() if
-           not any(part in name.upper() for part in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"))}
+    env = worker_environment()
     try:
         process = subprocess.run(worker_command(), input=json.dumps(job).encode(), capture_output=True,
                                  timeout=None if login else config.get("timeout_seconds", 900) + 120,

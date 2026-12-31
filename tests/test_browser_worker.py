@@ -2,12 +2,15 @@
 import copy
 import json
 import os
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from relaymind.browser_adapter import BrowserAdapter, browser_config, call_worker
-from relaymind.browser_worker import Refused, ask, browser_options
+from relaymind.browser_adapter import BrowserAdapter, browser_config, call_worker, worker_environment
+from relaymind.browser_worker import Refused, ask, browser_options, profile_lock
 from relaymind.cloud_config import routes_from
 from relaymind.providers import ProviderError, Request, RouteSafetyError, policy_rejection
 from tests.test_cloud_adapters import route_review
@@ -28,22 +31,32 @@ def entry():
 
 
 class Page:
-    def __init__(self, *, quota=False, paid=False, stale=False, never_done=False, wrong_model=False):
+    def __init__(self, *, quota=False, paid=False, stale=False, never_done=False, wrong_model=False,
+                 blocked=False, redirect_to=None, redirect_after_click=None, paid_after=None,
+                 blocked_after=None, wrong_model_after=None, alert_after=None, popup_after=None):
         self.url = config()["url"]
         self.now = 0
         self.sent = 0
         self.prompt = None
+        self.alerts = {"dialog": False, "popup": False}
         self.quota, self.paid, self.stale = quota, paid, stale
-        self.never_done, self.wrong_model = never_done, wrong_model
+        self.never_done, self.wrong_model, self.blocked = never_done, wrong_model, blocked
+        self.redirect_to, self.redirect_after_click = redirect_to, redirect_after_click
+        self.paid_after, self.blocked_after = paid_after, blocked_after
+        self.wrong_model_after, self.alert_after, self.popup_after = wrong_model_after, alert_after, popup_after
 
     def goto(self, url, **kwargs):
-        self.url = url
+        self.url = self.redirect_to or url
 
     def locator(self, selector):
         return Locator(self, selector)
 
     def sleep(self, seconds):
         self.now += seconds
+        if self.alert_after is not None and self.now >= self.alert_after:
+            self.alerts["dialog"] = True
+        if self.popup_after is not None and self.now >= self.popup_after:
+            self.alerts["popup"] = True
 
 
 class Locator:
@@ -61,7 +74,9 @@ class Locator:
 
     def is_visible(self):
         p = self.page
-        return {"quota": p.quota, "paid": p.paid, "blocked": False,
+        paid = p.paid or (p.paid_after is not None and p.now >= p.paid_after)
+        blocked = p.blocked or (p.blocked_after is not None and p.now >= p.blocked_after)
+        return {"quota": p.quota, "paid": paid, "blocked": blocked,
                 "free": True, "model": True, "composer": True, "send": True,
                 "busy": bool(p.sent and (p.now < 5 or p.never_done)),
                 "complete": bool(p.sent and p.now >= 5 and not p.never_done),
@@ -69,7 +84,9 @@ class Locator:
 
     def inner_text(self):
         if self.selector == "model":
-            return "Different Model" if self.page.wrong_model else "Example Free"
+            wrong = self.page.wrong_model or (self.page.wrong_model_after is not None
+                                              and self.page.now >= self.page.wrong_model_after)
+            return "Different Model" if wrong else "Example Free"
         # Long pause while reasoning, then finish. The partial answer must not be accepted.
         return "partial" if self.page.now < 5 else "full response"
 
@@ -81,6 +98,8 @@ class Locator:
 
     def click(self, **kwargs):
         self.page.sent += 1
+        if self.page.redirect_after_click:
+            self.page.url = self.page.redirect_after_click
 
 
 class BrowserWorkerTests(unittest.TestCase):
@@ -117,7 +136,7 @@ class BrowserWorkerTests(unittest.TestCase):
 
 
     def invoke_page(self, page):
-        return ask(page, config(), "test prompt", clock=lambda: page.now, sleep=page.sleep)
+        return ask(page, config(), "test prompt", clock=lambda: page.now, sleep=page.sleep, alerts=page.alerts)
 
     def test_auto_prefers_brave_and_disables_gpu(self):
         with patch("relaymind.browser_worker.find_browser", side_effect=lambda name: "/path/" + name):
@@ -147,9 +166,10 @@ class BrowserWorkerTests(unittest.TestCase):
         self.assertEqual(raised.exception.status, 504)
         self.assertEqual(page.sent, 1)
 
-    def test_refuses_quota_paid_stale_and_wrong_model_before_submission(self):
+    def test_refuses_quota_paid_stale_wrong_model_and_login_before_submission(self):
         for kwargs, status in [({"quota": True}, 429), ({"paid": True}, 402),
-                               ({"stale": True}, 403), ({"wrong_model": True}, 403)]:
+                               ({"stale": True}, 403), ({"wrong_model": True}, 403),
+                               ({"blocked": True}, 403)]:
             with self.subTest(kwargs=kwargs):
                 page = Page(**kwargs)
                 with self.assertRaises(Refused) as raised:
@@ -157,6 +177,52 @@ class BrowserWorkerTests(unittest.TestCase):
                 self.assertEqual(raised.exception.status, status)
                 self.assertEqual(page.sent, 0)
                 self.assertIsNone(page.prompt)
+
+    def test_cross_origin_redirect_and_query_urls_are_refused(self):
+        page = Page(redirect_to="https://evil.example/chat")
+        with self.assertRaises(Refused) as raised:
+            self.invoke_page(page)
+        self.assertEqual((raised.exception.status, raised.exception.safety), (403, True))
+        self.assertEqual(page.sent, 0)
+        for url in ("https://example.com/new-chat?token=secret", "https://example.com/new-chat?x=1",
+                    "https://example.com/new-chat#x"):
+            raw = entry()
+            raw["browser"]["url"] = url
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                routes_from([raw], lambda _: None)
+
+    def test_dialog_popup_redirect_and_session_changes_are_refused(self):
+        for kwargs in ({"alert_after": 1}, {"popup_after": 1}):
+            page = Page(**kwargs)
+            with self.subTest(kwargs=kwargs), self.assertRaises(Refused) as raised:
+                self.invoke_page(page)
+            self.assertEqual((raised.exception.status, raised.exception.safety), (403, True))
+            self.assertEqual(page.sent, 1)
+        page = Page(redirect_after_click="https://evil.example/chat")
+        with self.assertRaises(Refused) as raised:
+            self.invoke_page(page)
+        self.assertEqual((raised.exception.status, raised.exception.safety), (403, True))
+        self.assertEqual(page.sent, 1)
+        page = Page()
+        extra = SimpleNamespace(closed=False, close=lambda: None)
+        closed = []
+        extra.close = lambda: closed.append(True)
+        context = SimpleNamespace(pages=[page, extra])
+        with self.assertRaises(Refused) as raised:
+            ask(page, config(), "test prompt", clock=lambda: page.now, sleep=page.sleep,
+                alerts=page.alerts, context=context)
+        self.assertEqual((raised.exception.status, raised.exception.safety), (403, True))
+        self.assertEqual((page.sent, closed), (0, [True]))
+
+    def test_session_expiry_and_paid_or_model_change_during_generation(self):
+        for kwargs, status, safety in (({"blocked_after": 1}, 403, False),
+                                       ({"paid_after": 1}, 402, True),
+                                       ({"wrong_model_after": 1}, 403, True)):
+            page = Page(**kwargs)
+            with self.subTest(kwargs=kwargs), self.assertRaises(Refused) as raised:
+                self.invoke_page(page)
+            self.assertEqual((raised.exception.status, raised.exception.safety), (status, safety))
+            self.assertEqual(page.sent, 1)
 
     def test_review_integration_and_no_paid_or_unreviewed_route(self):
         raw = entry()
@@ -195,11 +261,18 @@ class BrowserWorkerTests(unittest.TestCase):
         with self.assertRaises(RouteSafetyError):
             route.adapter.invoke("unreviewed model", Request("work", "public"))
 
-    def test_worker_prompt_is_not_command_line_argument(self):
+    def test_worker_prompt_is_not_command_line_argument_and_env_is_scrubbed(self):
         worker = SimpleNamespace(returncode=0, stdout=b'{"output":"answer"}')
-        with patch("relaymind.browser_adapter.worker_command", return_value=["python", "worker.py"]), \
+        environment = {"PATH": os.environ.get("PATH", ""), "FLOPMESH_KEY": "leak", "DL_API_KEY": "leak2",
+                       "CLOUDFLARE_AUTH_TOKEN": "leak3", "GITHUB_PAT": "leak4", "SSH_AUTH_SOCK": "sock",
+                       "OCTOPUS_RELAY_BROWSER_EXECUTABLE": "/browser"}
+        self.assertEqual(set(worker_environment(environment)), {"PATH", "OCTOPUS_RELAY_BROWSER_EXECUTABLE"})
+        with patch.dict(os.environ, environment, clear=True), \
+                patch("relaymind.browser_adapter.worker_command", return_value=["python", "worker.py"]), \
                 patch("relaymind.browser_adapter.subprocess.run", return_value=worker) as run:
             self.assertEqual(call_worker(config(), prompt="private prompt"), {"output": "answer"})
+            passed = run.call_args.kwargs["env"]
+        self.assertEqual(set(passed), {"PATH", "OCTOPUS_RELAY_BROWSER_EXECUTABLE"})
         self.assertEqual(run.call_args.args[0], ["python", "worker.py"])
         self.assertEqual(json.loads(run.call_args.kwargs["input"])["prompt"], "private prompt")
         worker.stdout = b'{"status":429}'
@@ -209,6 +282,29 @@ class BrowserWorkerTests(unittest.TestCase):
                 call_worker(config(), prompt="test")
         self.assertEqual(raised.exception.status, 429)
         self.assertIsNone(raised.exception.retry_after)
+        with patch("relaymind.browser_adapter.worker_command", return_value=["python", "worker.py"]), \
+                patch("relaymind.browser_adapter.subprocess.run",
+                      side_effect=subprocess.TimeoutExpired(["python", "worker.py"], 1)):
+            with self.assertRaises(ProviderError) as raised:
+                call_worker(config(), prompt="test")
+        self.assertIsNone(raised.exception.status)
+        worker = SimpleNamespace(returncode=1, stdout=b"")
+        with patch("relaymind.browser_adapter.worker_command", return_value=["python", "worker.py"]), \
+                patch("relaymind.browser_adapter.subprocess.run", return_value=worker):
+            with self.assertRaises(ProviderError) as raised:
+                call_worker(config(), prompt="test")
+        self.assertEqual(raised.exception.status, 502)
+
+    def test_profile_lock_blocks_concurrent_access_and_releases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "browser-profile"
+            with profile_lock(profile):
+                with self.assertRaises(Refused) as raised:
+                    with profile_lock(profile):
+                        pass
+                self.assertEqual(raised.exception.status, 503)
+            with profile_lock(profile):
+                pass
 
 
 if __name__ == "__main__":

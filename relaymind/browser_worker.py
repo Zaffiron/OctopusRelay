@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -94,6 +95,46 @@ def profile_path(name, config):
     return root / "octopus-relay" / "browser-profiles" / name / key
 
 
+@contextmanager
+def profile_lock(profile):
+    """Hold an OS lock for one persistent profile so two workers cannot corrupt it."""
+    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = profile.with_name(profile.name + ".lock")
+    handle = open(lock, "a+b")
+    locked = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                locked = True
+            except OSError:
+                raise Refused(503) from None
+        else:
+            import fcntl
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError:
+                raise Refused(503) from None
+        yield
+    finally:
+        try:
+            if locked:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
 def visible(page, selector):
     return any(item.is_visible() for item in page.locator(selector).all())
 
@@ -114,10 +155,24 @@ def assert_route(page, config):
         raise Refused(403, safety=True)
 
 
-def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep):
+def check_unexpected(alerts, context):
+    if alerts and (alerts.get("dialog") or alerts.get("popup")):
+        raise Refused(403, safety=True)
+    if context is not None and len(context.pages) > 1:
+        for extra in context.pages[1:]:
+            try:
+                extra.close()
+            except Exception:
+                pass
+        raise Refused(403, safety=True)
+
+
+def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep, alerts=None, context=None):
     """Use a fresh conversation. Require explicit completion evidence, not merely quiet text."""
     selectors = config["selectors"]
+    check_unexpected(alerts, context)
     page.goto(config["url"], wait_until="domcontentloaded", timeout=30_000)
+    check_unexpected(alerts, context)
     if origin(page.url) != origin(config["url"]):
         raise Refused(403, safety=True)
     try:
@@ -127,17 +182,23 @@ def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep):
         assert_route(page, config)
         raise Refused(403) from None
     assert_route(page, config)
+    check_unexpected(alerts, context)
     answers = page.locator(selectors["answer"])
     if answers.count() or visible(page, selectors["busy"]) or visible(page, selectors["complete"]):
         # Avoid stale answers and sharing context between unrelated projects.
         raise Refused(403, safety=True)
     page.locator(selectors["composer"]).fill(prompt, timeout=10_000)
+    check_unexpected(alerts, context)
     assert_route(page, config)
     page.locator(selectors["send"]).click(timeout=10_000)
+    check_unexpected(alerts, context)
 
     deadline = clock() + config.get("timeout_seconds", 900)
     previous, stable_since = None, None
     while clock() < deadline:
+        check_unexpected(alerts, context)
+        if origin(page.url) != origin(config["url"]):
+            raise Refused(403, safety=True)
         assert_route(page, config)
         if answers.count() == 1:
             answer = answers.first
@@ -150,6 +211,7 @@ def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep):
                 if content != previous or stable_since is None:
                     previous, stable_since = content, clock()
                 elif clock() - stable_since >= 3:
+                    check_unexpected(alerts, context)
                     assert_route(page, config)
                     return content
             else:
@@ -166,18 +228,36 @@ def run(job):
     name, engine, options = browser_options(config)
     from playwright.sync_api import sync_playwright
     profile = profile_path(name, config)
-    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with sync_playwright() as playwright:
+    with profile_lock(profile), sync_playwright() as playwright:
         context = getattr(playwright, engine).launch_persistent_context(str(profile), **options)
         try:
             page = context.pages[0] if context.pages else context.new_page()
+            alerts = {"dialog": False, "popup": False}
+
+            def on_dialog(dialog):
+                alerts["dialog"] = True
+                try:
+                    dialog.dismiss()
+                except Exception:
+                    pass
+
+            def on_page(new_page):
+                if new_page is not page:
+                    alerts["popup"] = True
+                    try:
+                        new_page.close()
+                    except Exception:
+                        pass
+
+            page.on("dialog", on_dialog)
+            context.on("page", on_page)
             if job.get("login"):
                 # Only a person signs in. Closing the window saves the separate session.
                 page.goto(config["url"], wait_until="domcontentloaded")
                 while context.pages:
                     time.sleep(0.5)
                 return {"ok": True}
-            return {"output": ask(page, config, job["prompt"])}
+            return {"output": ask(page, config, job["prompt"], alerts=alerts, context=context)}
         finally:
             try:
                 context.close()
