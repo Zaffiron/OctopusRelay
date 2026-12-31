@@ -391,7 +391,7 @@ PROVIDERS = (
     {
         "id": "browser",
         "name": "Browser workers (browser-*)",
-        "status": "proposed (PR #36)",
+        "status": "current",
         "tier": "varies",
         "account": "Manual sign-in on the reviewed website in a separate persistent browser profile; Relay does not automate login.",
         "methods": ("manual",),
@@ -399,7 +399,7 @@ PROVIDERS = (
             "Worker uses the site's visible UI with reviewed selectors and exact model label.",
             "Checks free indicator, paid indicator, quota/login/challenge indicators before submitting and during generation.",
             "Profiles are separated by origin and browser, not by Relay account name; one route per service and origin.",
-            "Owner must verify the site permits UI automation and that the account cannot be charged.",
+            "The owner verifies that the account cannot be charged.",
         ),
         "shared_machine": "On one OS user, browser profiles are shared for the same origin/browser. Give each collaborator a separate OS user or separate XDG_CONFIG_HOME/LOCALAPPDATA so they do not share a signed-in profile.",
         "sources": ("PR #36 README", "docs/decisions/2026-12-31-browser-workers.md"),

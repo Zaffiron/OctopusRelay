@@ -138,6 +138,18 @@ Only checks stated in the provider reviews in this repository or the open provid
 - Shared machines: This is the shared computer's model server, not a provider account. Keep each collaborator's Relay config separate if they should not share projects or quotas.
 - Sources: docs/decisions/2026-12-29-local-model.md (reviewed 2026-12-29)
 
+### Browser workers (browser-*) (`browser`)
+
+- Status: current; tier: varies
+- Account: Manual sign-in on the reviewed website in a separate persistent browser profile; Relay does not automate login.
+- Confirmed checks:
+  - Worker uses the site's visible UI with reviewed selectors and exact model label.
+  - Checks free indicator, paid indicator, quota/login/challenge indicators before submitting and during generation.
+  - Profiles are separated by origin and browser, not by Relay account name; one route per service and origin.
+  - The owner verifies that the account cannot be charged.
+- Shared machines: On one OS user, browser profiles are shared for the same origin/browser. Give each collaborator a separate OS user or separate XDG_CONFIG_HOME/LOCALAPPDATA so they do not share a signed-in profile.
+- Sources: PR #36 README, docs/decisions/2026-12-31-browser-workers.md (reviewed 2026-12-31)
+
 ## Proposed providers (open PRs)
 
 ### dl.new (`dlnew`)
@@ -260,15 +272,3 @@ Only checks stated in the provider reviews in this repository or the open provid
   - Relay accepts any advertised model-ID pattern and omits response_format as a conservative fallback.
 - Shared machines: Do not rely on a separate TryFlama account for isolation until its terms and account checks are re-read.
 - Sources: https://ai.tryflama.com/ (reviewed 2026-12-31)
-
-### Browser workers (browser-*) (`browser`)
-
-- Status: proposed (PR #36); tier: varies
-- Account: Manual sign-in on the reviewed website in a separate persistent browser profile; Relay does not automate login.
-- Confirmed checks:
-  - Worker uses the site's visible UI with reviewed selectors and exact model label.
-  - Checks free indicator, paid indicator, quota/login/challenge indicators before submitting and during generation.
-  - Profiles are separated by origin and browser, not by Relay account name; one route per service and origin.
-  - Owner must verify the site permits UI automation and that the account cannot be charged.
-- Shared machines: On one OS user, browser profiles are shared for the same origin/browser. Give each collaborator a separate OS user or separate XDG_CONFIG_HOME/LOCALAPPDATA so they do not share a signed-in profile.
-- Sources: PR #36 README, docs/decisions/2026-12-31-browser-workers.md (reviewed 2026-12-31)

@@ -115,7 +115,6 @@ def policy_rejection(route, request, now):
     review = route.review
     if (not review or not review.reference.strip() or not now < review.valid_until
             or review.no_sale is not True and review.approved_classification != "open"
-            or review.automation_allowed is not True
             or review.approved_classification not in CLASSIFICATIONS[:-1]):
         return "privacy_unverified"
     if CLASSIFICATIONS.index(request.classification) > CLASSIFICATIONS.index(review.approved_classification):

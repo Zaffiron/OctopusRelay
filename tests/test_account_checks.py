@@ -15,11 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 class AccountCheckTests(unittest.TestCase):
     def test_current_providers_cover_the_router(self):
         current = {provider["id"] for provider in PROVIDERS if provider["status"] == "current"}
-        self.assertEqual(current, set(KEY_NAMES) | {"local"})
+        self.assertEqual(current, set(KEY_NAMES) | {"local", "browser"})
         proposed = {provider["id"] for provider in PROVIDERS if provider["status"].startswith("proposed")}
         self.assertEqual(proposed, {
             "dlnew", "cloudflare", "orcarouter", "opentyphoon", "runcrate", "flopmesh", "derouter",
-            "axforge", "aionlabs", "gonkabroker", "tryflama", "browser",
+            "axforge", "aionlabs", "gonkabroker", "tryflama",
         })
 
     def test_every_provider_has_sources_methods_checks_and_sharing_notes(self):
@@ -57,7 +57,7 @@ class AccountCheckTests(unittest.TestCase):
 
     def test_provider_selection_and_unknown_provider(self):
         self.assertEqual([provider["id"] for provider in selected("current")], [
-            "groq", "openrouter", "requesty", "vaaya", "munito", "gemini", "zai", "kilo", "zro", "local"])
+            "groq", "openrouter", "requesty", "vaaya", "munito", "gemini", "zai", "kilo", "zro", "local", "browser"])
         self.assertEqual([provider["id"] for provider in selected(provider_id="munito")], ["munito"])
         with self.assertRaisesRegex(ValueError, "Unknown provider"):
             selected(provider_id="does-not-exist")
@@ -68,7 +68,7 @@ class AccountCheckTests(unittest.TestCase):
             cwd=ROOT, check=True, capture_output=True, text=True,
         )
         data = json.loads(run("--json", "--current").stdout)
-        self.assertEqual(len(data["providers"]), 10)
+        self.assertEqual(len(data["providers"]), 11)
         self.assertIn("advice", data)
         self.assertIn("Account:", run("--provider", "munito").stdout)
         self.assertIn("gonkabroker", run("--methods", "--proposed").stdout)

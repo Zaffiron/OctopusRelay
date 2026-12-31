@@ -408,14 +408,133 @@ checks under **Account checks**. Use `--provider ID` for one service, `--methods
 by method, `--json` for machine-readable data, or `--current` / `--proposed` to filter.
 The generated reference is [docs/provider-account-checks.md](docs/provider-account-checks.md).
 
+## Browser workers (experimental)
+
+Browser workers are an opt-in way for the controller to use a reviewed chat
+website's ordinary interface when a supported API is not available. They work
+alongside API routes, using the same privacy, per-request quota, priority,
+retry, validation and review rules. They cannot solve CAPTCHAs, switch accounts,
+buy credits, or select a different model to continue after a limit. No website
+is enabled by default: the owner must verify that its free account cannot be
+charged and satisfies the project's privacy classification.
+
+### Browser and setup
+
+For Windows, install Python 3.10 or newer **in Windows** (not just in WSL).
+In a Windows terminal, run `py -3 -m pip install playwright` once. Relay itself
+still starts normally from its usual batch file; it invokes the worker on
+Windows through `py.exe` and exchanges data over a pipe. On native Linux or
+macOS, use `python3 -m pip install playwright` in the Python environment that runs
+Relay. Playwright is optional for everything else.
+
+Choose **Add a browser worker** under AI services. Automatic browser selection
+looks for Brave first, then Edge, then Chrome. Select Edge explicitly if Brave
+is unstable. Hardware acceleration is off by default for Chromium browsers;
+switch it on only if wanted. Other Chromium browsers can use the local
+`OCTOPUS_RELAY_BROWSER_EXECUTABLE` environment variable and the custom option.
+For Playwright's bundled Chromium, Firefox or WebKit, install the corresponding
+browser with `py -3 -m playwright install chromium` (or `firefox` / `webkit`).
+Their availability and GPU preferences vary by OS. Installed Brave and Edge are
+found without downloading Chromium.
+
+Each origin and browser has its own persistent profile in the local
+`octopus-relay/browser-profiles` config directory (on Windows under LocalAppData).
+It never uses the person's everyday tabs or copies their cookies. After saving
+a valid reviewed configuration, run the following in WSL (or the native
+terminal where Relay runs), substituting your configured provider ID:
+
+```sh
+python3 -m relaymind.browser_adapter browser-example
+```
+
+A separate browser window opens on the reviewed site. Sign in yourself using
+the approved free account, then close the window. For a different browser,
+sign in again in its separate profile. Login is never automated and is not
+a request to the AI. Avoid any other activity in this dedicated profile while a
+worker is answering. Turn the route on in Relay once its UI review is complete.
+
+### Site-specific recipe
+
+A recipe describes the **visible** interface of one reviewed site; it is not a
+private API endpoint. It must point to a fresh conversation and use selectors
+that unambiguously identify the composer, send button, one final answer, an
+explicit completion indicator (absent until the new answer completes), a busy
+indicator, quota, login/challenge, paid-plan, free-plan and exact model
+indicators. All must be checked against the actual website. The answer selector
+must target the final answer alone, not thinking or the entire transcript.
+
+The following placeholder is deliberately disabled, unreviewed and unusable
+until completed; no real provider is implied:
+
+```json
+{
+  "provider": "browser-example",
+  "account": "main",
+  "model": "Exact model ID",
+  "enabled": false,
+  "priority": 0,
+  "pricing": {
+    "reference": "Actual free-only account and pricing evidence",
+    "valid_until": 1,
+    "provider_enforced_free_only": false
+  },
+  "privacy": {
+    "reference": "Actual terms and privacy review",
+    "valid_until": 1,
+    "approved_classification": "public",
+    "no_sale": false
+  },
+  "context_bytes": 16000,
+  "token_limits": {"prompt": 16000, "completion": 16000},
+  "quotas": {"requests": {"limit": 1, "window_seconds": 3600}},
+  "browser": {
+    "browser": "auto",
+    "hardware_acceleration": false,
+    "url": "https://example.com/new-chat",
+    "model_label": "Exact displayed free model",
+    "timeout_seconds": 900,
+    "selectors": {
+      "composer": "#example-composer",
+      "send": "#example-send",
+      "answer": "#example-final-answer",
+      "complete": "#example-new-answer-complete",
+      "busy": "#example-generating",
+      "quota": "#example-quota",
+      "blocked": "#example-login-or-challenge",
+      "paid": "#example-paid",
+      "free": "#example-free",
+      "model": "#example-model"
+    }
+  }
+}
+```
+
+A browser route uses a reviewed request quota only; token usage is not visible
+reliably, so token-based provider quotas are not supported. The context bound
+must be no larger than the conservative prompt limit. The completion setting
+bounds how much output Relay accepts, not how many tokens the site generates.
+The worker checks the origin, exact model, free status, and refusal indicators
+before submitting and during generation. It requires one new answer, positive
+completion evidence, no busy signal, and a stable answer for three seconds.
+Timeouts never return an unfinished answer as completed work. An unknown quota
+reset parks the route until you use it again.
+
+Each controller request starts a fresh chat so that unrelated projects cannot
+leak into each other. Follow-up work is sent as the next controller request with
+its durable context, rather than relying on a website conversation as the
+source of truth. Browser support is experimental; website changes require a
+new recipe, and the account's free allowance must be re-reviewed.
+Do not add credentials or session URLs to the JSON.
+
+
 ## Free AI services and local models
 
 Live routes require a trusted local JSON file passed to `run` or `resume` with
 `--provider-config /path/to/routes.json`. The controller ships with an empty
 live registry. Each entry covers the exact account, model and, for OpenRouter,
 downstream provider or endpoint slug. The operator verifies availability,
-provider-enforced free-only billing, quotas, allowed automation and applicable
-privacy terms, and records references and expiry timestamps. The controller
+provider-enforced free-only billing, quotas and applicable privacy terms, and
+records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
 bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY`, `MUNITO_API_KEY`, `GEMINI_API_KEY`, `ZAI_API_KEY`, `KILO_API_KEY` and `ZRO_API_KEY`, scoped to
 `api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `api.eu.munito.ai`, `generativelanguage.googleapis.com`, `api.z.ai`, `ai-gateway.kilo.ai` and `zro.moonmath.ai` respectively.
@@ -441,7 +560,6 @@ Replace them only after verifying the actual route. To configure Groq, use
       "reference": "Reference for the provider and downstream privacy review",
       "valid_until": 1,
       "no_sale": true,
-      "automation_allowed": true,
       "approved_classification": "public"
     },
     "context_bytes": 1024,

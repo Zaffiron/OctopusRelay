@@ -163,7 +163,6 @@ class RoutingTests(unittest.TestCase):
             (may_sell, "public", "demo", "classification_not_approved"),
             (may_sell, "private", "demo", "classification_not_approved"),
             (replace(approved, review=replace(may_sell.review, approved_classification="public")), "open", "demo", "privacy_unverified"),
-            (replace(may_sell, review=replace(may_sell.review, automation_allowed=False)), "open", "demo", "privacy_unverified"),
             (may_sell, "open", "api_key=example", "secret_or_unclassified"),
             (approved, "secret", "demo", "secret_or_unclassified"),
             (approved, "public", "api_key=example", "secret_or_unclassified"),
@@ -199,6 +198,14 @@ class RoutingTests(unittest.TestCase):
             pass
         with self.assertRaises(ValueError), self.app(one, one):
             pass
+
+    def test_automation_permission_is_not_gated(self):
+        route = self.route("provider", ScriptedAdapter())
+        route = replace(route, review=replace(route.review, automation_allowed=False))
+        with self.app(route) as app:
+            pid = app.plan("demo", [], policy="zero-cost")
+            app.run(pid)
+            self.assertEqual(self.tasks(app, pid)[0]["state"], "COMMITTED")
 
     def test_repeated_429s_wait_longer_each_time(self):
         adapter = ScriptedAdapter(*[ProviderError(429, retry_after=2)] * 5)
