@@ -41,7 +41,7 @@ CAREFUL_PLAYER = """
 import json, os, select, subprocess, sys, time
 ask = json.loads(sys.argv[1])
 usual = {}  # For each question that the game asks: how often each text comes up at least, for example because a menu names them all.
-count, end = {"careful": 0, "careful_won": 0, "game": ""}, time.monotonic() + ask["seconds"]
+count, end = {"outcomes": [], "game": ""}, time.monotonic() + ask["seconds"]
 for number in range(ask["games"]):
     if time.monotonic() > end:
         break
@@ -73,9 +73,22 @@ for number in range(ask["games"]):
             game.stdin.write((entry + "\\n").encode())
         except OSError:
             break
-    game.kill()
-    count["careful"] += reacted
-    count["careful_won"] += reacted and ask["won"] in shown + new
+    # A natural exit is different from the verifier stopping an unfinished game.
+    status = "timeout"
+    try:
+        if time.monotonic() >= stop:
+            raise subprocess.TimeoutExpired(ask["command"], 0)
+        tail, _ = game.communicate(timeout=max(0, stop - time.monotonic()))
+        new += tail.decode(errors="replace")
+        status = "failed" if game.returncode else "passed"
+    except subprocess.TimeoutExpired:
+        game.kill()
+        game.wait()
+    finally:
+        game.stdin.close()
+        game.stdout.close()
+    count["outcomes"].append({"reacted": reacted, "won": ask["won"] in shown + new,
+                              "status": status, "output": (shown + new)[-500:]})
     if reacted and len(shown) > len(count["game"]):
         count["game"] = (shown + new)[-6000:]
 print(json.dumps(count))
@@ -184,16 +197,33 @@ def carry_out(repo, revision, plan, read_only=()):
                       "output": _shorten(outcome.output.decode(errors="replace"), KEPT_CHARACTERS)})
     games, won = _play(plan, start)
     if games and plan["reactions"]:
-        games.update(_play_carefully({**plan, "won": won}, start))
+        careful = _play_carefully({**plan, "won": won}, start)
+        games["broke"] += careful.pop("broke", 0)
+        games["error"] = _better_error(games["error"], careful.pop("error", ""))
+        games.update(careful)
     for run in found if games else ():
-        if run["user"] == "mistaken" and _broke(run["status"], run["output"]):
-            games.update(broke=games["broke"] + 1, error=run["output"].strip()[-500:])
+        if _broke(run["status"], run["output"]):
+            _record_crash(games, run["output"])
     return {"runs": found, "games": games}
 
 
 def _broke(status, output):
     """Whether a game ended with an error. If the entries ran out while it still asked, that is none."""
     return status == "failed" and "EOF" not in output[-300:]
+
+
+def _better_error(previous, output):
+    """Keep a bounded useful crash diagnostic, preferring tracebacks and exception messages to ordinary output."""
+    def quality(text):
+        return ("Traceback (most recent call last):" in text,
+                bool(re.search(r"(?m)^(?:[\w.]*Error|[\w.]*Exception)(?::|$)", text)), bool(text))
+    candidate = output.strip()[-500:]
+    return candidate if quality(candidate) > quality(previous) else previous
+
+
+def _record_crash(count, output):
+    count["broke"] += 1
+    count["error"] = _better_error(count["error"], output)
 
 
 def _source(repo, revision):
@@ -224,13 +254,20 @@ def _countable(plan, source, start):
 
 
 def _play_carefully(plan, start):
-    """Play like somebody who reads what is shown. Return how many of these games were won."""
+    """Play like somebody who reads what is shown. Count wins and crashes separately."""
     ask = {"command": shlex.split(plan["runs"][0]["command"]), "seconds": CAREFUL_SECONDS, "games": CAREFUL_GAMES,
            **{name: plan[name] for name in ("reactions", "words", "won")}}
     outcome = start(shlex.join(["python3", "-c", CAREFUL_PLAYER, json.dumps(ask)]), "", CAREFUL_SECONDS + 5)
     try:
         found = json.loads(outcome.output)
-        return {**{name: int(found[name]) for name in ("careful", "careful_won")}, "game": str(found["game"])}
+        count = {"careful": 0, "careful_won": 0, "broke": 0, "error": "", "game": str(found["game"])}
+        for run in found["outcomes"]:
+            broke = _broke(run["status"], run["output"])
+            count["careful"] += bool(run["reacted"])
+            count["careful_won"] += bool(run["reacted"] and run["won"] and not broke)
+            if broke:
+                _record_crash(count, run["output"])
+        return count
     except (ValueError, KeyError, TypeError):
         return {}
 
@@ -258,11 +295,13 @@ def _play(plan, start):
         play("random", plan["runs"][0]["command"], "\n".join(random.Random(seed).choices(plan["words"], k=GAME_ENTRIES)) + "\n")
 
     won = next((sign for sign in plan["signs"] if all(text.count(sign) < 2 for _, _, text in played)), "")
+    # Wins and losses belong to a strategy; crashes count across all of them.
     count = {"played": 0, "won": 0, "lost": 0, "broke": 0, "thoughtless": 0, "thoughtless_won": 0, "careful": 0, "careful_won": 0,
              "error": "", "unclear": "" if won else plan["signs"][0], "game": ""}
     for user, status, text in played:
         if _broke(status, text):
-            count["error"], ending = text.strip()[-500:], "broke"
+            _record_crash(count, text)
+            ending = "broke"
         else:
             # A game that ends by itself without a win is lost. If the entries ran out or it went on for ever, nobody knows.
             ending = "open" if not won else "won" if won in text else "lost" if status == "passed" else "open"
@@ -271,7 +310,7 @@ def _play(plan, start):
             count["thoughtless_won"] += ending == "won"
         else:
             count["played"] += 1
-            if ending != "open":
+            if ending in ("won", "lost"):
                 count[ending] += 1
     return count, won or plan["signs"][0]
 
