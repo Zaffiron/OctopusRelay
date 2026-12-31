@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from email.message import Message
 from http.client import IncompleteRead
@@ -27,7 +28,14 @@ def route_review(provider):
     entry = {
         "provider": provider, "account": "reviewed-test-account",
         "model": {"groq": "example-groq", "requesty": "google/gemma-4-31b-it", "zai": "glm-4.7-flash", "gemini": "gemini-helium",
-                  "munito": "deepseek-ai/deepseek-v4.1-flash-1214", "zro": "deepseek-v4.1-flash"}.get(provider, "example/text:free"),
+                  "munito": "deepseek-ai/deepseek-v4.1-flash-1214", "zro": "deepseek-v4.1-flash",
+                  "dlnew": "deepseek/deepseek-v4.1-flash-1214",
+                  "cloudflare": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                  "orcarouter": "deepseek/deepseek-v4.1-flash-1214-free",
+                  "opentyphoon": "typhoon-v2.5-30b-a3b-instruct",
+                  "runcrate": "deepseek-ai/DeepSeek-V4.1-Flash",
+                  "flopmesh": "qwen/qwen3-14b",
+                  "derouter": "coder3101/gemma-4-31B-it-heretic-TEE"}.get(provider, "example/text:free"),
         "pricing": {"reference": "test pricing evidence", "valid_until": 4_000_000_000,
                     "provider_enforced_free_only": True},
         "privacy": {"reference": "test privacy review", "valid_until": 4_000_000_000,
@@ -39,6 +47,8 @@ def route_review(provider):
     }
     if provider == "openrouter":
         entry["endpoint"] = "example/verified-endpoint"
+    if provider == "cloudflare":
+        entry["privacy"]["approved_classification"] = "open"
     return entry
 
 
@@ -59,7 +69,10 @@ class CloudAdapterTests(unittest.TestCase):
                         "commit", "--allow-empty", "-qm", "base"], cwd=self.repo, check=True)
         credentials = patch.dict(os.environ, {"GROQ_API_KEY": "test-groq", "OPENROUTER_API_KEY": "test-or",
                                               "REQUESTY_API_KEY": "test-rq", "VAAYA_API_KEY": "test-va", "ZAI_API_KEY": "test-zai", "GEMINI_API_KEY": "test-gem",
-                                              "MUNITO_API_KEY": "test-mu", "KILO_API_KEY": "test-ki", "ZRO_API_KEY": "test-zro"})
+                                              "MUNITO_API_KEY": "test-mu", "KILO_API_KEY": "test-ki", "ZRO_API_KEY": "test-zro",
+                                              "DL_API_KEY": "test-dl", "CLOUDFLARE_API_TOKEN": "test-cf",
+                                              "ORCAROUTER_API_KEY": "test-orca", "OPENTYPHOON_API_KEY": "test-ty",
+                                              "RUNCRATE_API_KEY": "test-rc", "FLOPMESH_KEY": "test-flop"})
         credentials.start()
         self.addCleanup(credentials.stop)
         self.groq = route_review("groq")
@@ -539,3 +552,195 @@ class CloudAdapterTests(unittest.TestCase):
         self.assertIsNone(RejectRedirects().redirect_request(
             None, None, 307, "", {}, "https://example.org",
         ))
+
+    def test_new_keyed_providers_requests(self):
+        expected = {
+            "dlnew": ("https://api.dl.new/v1/chat/completions", "test-dl"),
+            "cloudflare": ("https://api.cloudflare.com/client/v4/accounts/reviewed-test-account/ai/v1/chat/completions", "test-cf"),
+            "orcarouter": ("https://api.orcarouter.ai/v1/chat/completions", "test-orca"),
+            "opentyphoon": ("https://api.opentyphoon.ai/v1/chat/completions", "test-ty"),
+            "runcrate": ("https://api.runcrate.ai/v1/chat/completions", "test-rc"),
+            "flopmesh": ("https://flopmesh.com/v1/chat/completions", "test-flop"),
+        }
+        for provider, (url, key) in expected.items():
+            route, = self.routes(route_review(provider))
+            with self.subTest(provider), patch("urllib.request.OpenerDirector.open",
+                                               return_value=self.complete(route.model, content="{}")) as send:
+                result = route.adapter.invoke(route.model, Request("task", "public", "code"))
+                sent = send.call_args.args[0]
+                payload = json.loads(sent.data)
+                self.assertEqual((result.output, sent.full_url, sent.get_header("Authorization")),
+                                 (b"{}", url, f"Bearer {key}"))
+                self.assertEqual((payload["model"], payload["max_tokens"], payload["response_format"]),
+                                 (route.model, 128, {"type": "json_object"}))
+                self.assertNotIn("max_completion_tokens", payload)
+                if provider == "orcarouter":
+                    self.assertEqual(sent.get_header("X-orcarouter-include-cost"), "true")
+
+    def test_derouter_free_messages_need_no_key(self):
+        route, = self.routes(route_review("derouter"))
+        self.assertTrue(route.enabled)
+        with patch("urllib.request.OpenerDirector.open",
+                   return_value=self.complete(route.model, content="{}")) as send:
+            self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", "code")).output, b"{}")
+            sent = send.call_args.args[0]
+            payload = json.loads(sent.data)
+            self.assertIsNone(sent.get_header("Authorization"))
+            self.assertEqual(sent.full_url, "https://api.derouter.app/v1/chat/completions")
+            self.assertEqual((payload["model"], payload["max_tokens"]), (route.model, 128))
+
+    def test_new_providers_check_model_identity_and_zero_cost(self):
+        aliases = {
+            "dlnew": "deepseek-ai/deepseek-v4.1-flash-1214",
+            "cloudflare": "meta/llama-3.3-70b-instruct-fp8-fast",
+            "orcarouter": "deepseek/deepseek-v4.1-flash-1214-free",
+            "opentyphoon": "typhoon-v2.5-30b-a3b-instruct",
+            "runcrate": "deepseek-ai/deepseek-v4.1-flash",
+            "flopmesh": "Qwen/Qwen3-14B",
+            "derouter": "gemma-4-31b-it-heretic-tee",
+        }
+        for provider, alias in aliases.items():
+            route, = self.routes(route_review(provider))
+            with self.subTest(provider):
+                with patch("urllib.request.OpenerDirector.open",
+                           return_value=self.complete(alias, content="{}")):
+                    self.assertEqual(route.adapter.invoke(route.model, Request("task", "public", "code")).output, b"{}")
+                with patch("urllib.request.OpenerDirector.open",
+                           return_value=self.complete("maker/other", content="{}")), self.assertRaises(RouteSafetyError):
+                    route.adapter.invoke(route.model, Request("task", "public", "code"))
+        for provider in ("dlnew", "cloudflare", "opentyphoon", "flopmesh"):
+            route, = self.routes(route_review(provider))
+            with self.subTest(provider, cost=0.01), \
+                    patch("urllib.request.OpenerDirector.open",
+                          return_value=self.complete(route.model, cost=0.01, content="{}")), \
+                    self.assertRaises(RouteSafetyError):
+                route.adapter.invoke(route.model, Request("task", "public", "code"))
+        orca, = self.routes(route_review("orcarouter"))
+        for usage in ({"total_tokens": 12, "cost": 0, "cost_usd": 0.01},
+                      {"total_tokens": 12}):
+            response = FakeResponse({"model": orca.model,
+                                     "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                                     "usage": usage})
+            with self.subTest(provider="orcarouter", usage=usage), \
+                    patch("urllib.request.OpenerDirector.open", return_value=response), \
+                    self.assertRaises(RouteSafetyError):
+                orca.adapter.invoke(orca.model, Request("task", "public", "code"))
+
+    def test_runcrate_and_derouter_need_zero_cost_evidence(self):
+        runcrate, = self.routes(route_review("runcrate"))
+        paid_headers = Message()
+        paid_headers["X-LLM-Cost"] = "0.01"
+        for response in (
+                FakeResponse({"model": runcrate.model, "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                              "usage": {"total_tokens": 12, "cost": 0}}, paid_headers),
+                FakeResponse({"model": runcrate.model, "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                              "usage": {"total_tokens": 12}})):
+            with self.subTest("runcrate"), patch("urllib.request.OpenerDirector.open", return_value=response), \
+                    self.assertRaises(RouteSafetyError):
+                runcrate.adapter.invoke(runcrate.model, Request("task", "public", "code"))
+        derouter, = self.routes(route_review("derouter"))
+        bad_model_headers = Message()
+        bad_model_headers["x-derouter-model"] = "other/model"
+        bad_model_headers["x-derouter-cost-usd"] = "0"
+        for response in (
+                FakeResponse({"model": derouter.model, "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                              "usage": {"total_tokens": 12, "cost": 0}}, bad_model_headers),
+                FakeResponse({"model": derouter.model, "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+                              "usage": {"total_tokens": 12}})):
+            with self.subTest("derouter"), patch("urllib.request.OpenerDirector.open", return_value=response), \
+                    self.assertRaises(RouteSafetyError):
+                derouter.adapter.invoke(derouter.model, Request("task", "public", "code"))
+
+    def test_new_providers_accept_free_models_only_and_one_shared_route_each(self):
+        wrong = {
+            "dlnew": ("moonshotai/kimi-k3.1-pro", "tencent/hy4.1-flash", "z-ai/glm-5.3-flash"),
+            "cloudflare": ("@cf/deepseek-ai/deepseek-v4.1-flash-1214", "@cf/zai-org/glm-5.3-flash",
+                           "@cf/moonshotai/kimi-k2.6", "@cf/baai/bge-large-en-v1.5", "not-a-model"),
+            "orcarouter": ("deepseek/deepseek-v4.1-flash-1214", "orcarouter/free", "example/model:free"),
+            "opentyphoon": ("typhoon-ocr", "typhoon-asr-realtime", "typhoon-unknown"),
+            "runcrate": ("deepseek-ai/DeepSeek-V3.2", "openai/gpt-oss-20b", "qwen/qwen3-14b"),
+            "flopmesh": ("deepseek/deepseek-v4.1-flash-1017", "qwen/qwen3-999b"),
+            "derouter": ("derouter/uncensored-coder", "coder3101/gemma-4-31B-it-heretic-TEE-2"),
+        }
+        for provider, models in wrong.items():
+            entry = route_review(provider)
+            for model in models:
+                with self.subTest(provider=provider, model=model), self.assertRaisesRegex(ValueError, "Unsupported"):
+                    self.routes({**entry, "model": model})
+        for provider, model, message in (
+                ("cloudflare", "@cf/google/gemma-4-26b-a4b-it", "one Cloudflare route"),
+                ("orcarouter", "z-ai/glm-5.3-flash-free", "one OrcaRouter route"),
+                ("runcrate", "zai-org/GLM-5.3", "one Runcrate route"),
+                ("flopmesh", "qwen/qwen3-32b-fp8", "one FLOPMesh route"),
+                ("derouter", "coder3101/gemma-4-31B-it-heretic-TEE", "one deRouter route")):
+            entry = route_review(provider)
+            with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, message):
+                self.routes(entry, {**entry, "model": model})
+        typhoon = route_review("opentyphoon")
+        routes = self.routes(typhoon, {**typhoon, "model": "typhoon-v2.1-12b-instruct"})
+        self.assertEqual(len(routes), 2)
+
+    def test_cloudflare_has_no_private_routing_until_terms_are_verified(self):
+        entry = route_review("cloudflare")
+        for classification in ("public", "private", "confidential"):
+            with self.subTest(classification=classification), self.assertRaisesRegex(ValueError, "not verified above open"):
+                self.routes({**entry, "privacy": {**entry["privacy"], "approved_classification": classification}})
+        route, = self.routes(entry)
+        self.assertTrue(route.enabled)
+
+    def test_cloudflare_uses_account_and_accepts_token_alias(self):
+        with patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_API_KEY": "alias-key"}):
+            route, = self.routes(route_review("cloudflare"))
+            self.assertTrue(route.enabled)
+            self.assertIn("/accounts/reviewed-test-account/ai/v1/chat/completions", route.adapter.url)
+            with patch("urllib.request.OpenerDirector.open",
+                       return_value=self.complete(route.model, content="{}")) as send:
+                route.adapter.invoke(route.model, Request("task", "public", "code"))
+        self.assertEqual(send.call_args.args[0].get_header("Authorization"), "Bearer alias-key")
+
+    def test_new_providers_refusals(self):
+        for provider, code, header, body, expected in (
+                ("dlnew", 429, None, b"", (429, 600)),
+                ("cloudflare", 429, None, b'{"errors":[{"code":3036}]}', (429, 600)),
+                ("orcarouter", 429, "37", b"", (429, 37)),
+                ("orcarouter", 429, None, b"", (429, 30)),
+                ("opentyphoon", 429, "7", b"", (429, 7)),
+                ("opentyphoon", 429, None, b'{"error":{"message":"Rate limit exceeded"}}', (429, 60)),
+                ("runcrate", 429, None, b'{"error":{"code":"free_allowance_used"}}', (429, 600)),
+                ("flopmesh", 429, None, b"", (429, 60)),
+                ("derouter", 429, "12", b"", (429, 12)),
+                ("derouter", 429, None, b'{"error":{"code":"anonymous_quota_reached"}}', (429, 600))):
+            route, = self.routes(route_review(provider))
+            headers = Message()
+            if header:
+                headers["Retry-After"] = header
+            error = HTTPError(route.adapter.url, code, "", headers, io.BytesIO(body))
+            with self.subTest(provider=provider, header=header, body=body), \
+                    patch("urllib.request.OpenerDirector.open", side_effect=error), \
+                    self.assertRaises(ProviderError) as caught:
+                route.adapter.invoke(route.model, Request("task", "public", "code"))
+            self.assertEqual((caught.exception.status, caught.exception.retry_after), expected)
+        runcrate, = self.routes(route_review("runcrate"))
+        headers = Message()
+        headers["Retry-After"] = "5"
+        error = HTTPError(runcrate.adapter.url, 529, "", headers, io.BytesIO(b""))
+        with patch("urllib.request.OpenerDirector.open", side_effect=error), \
+                self.assertRaises(ProviderError) as caught:
+            runcrate.adapter.invoke(runcrate.model, Request("task", "public", "code"))
+        self.assertEqual((caught.exception.status, caught.exception.retry_after), (529, 5))
+        typhoon, = self.routes(route_review("opentyphoon"))
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 40))
+        waits = HTTPError(typhoon.adapter.url, 429, "", Message(), io.BytesIO(
+            json.dumps({"error": {"message": f"Rate limit exceeded. Please retry after {when}"}}).encode()))
+        with patch("urllib.request.OpenerDirector.open", side_effect=waits), \
+                self.assertRaises(ProviderError) as caught:
+            typhoon.adapter.invoke(typhoon.model, Request("task", "public", "code"))
+        self.assertGreater(caught.exception.retry_after, 30)
+        self.assertLessEqual(caught.exception.retry_after, 41)
+        orca, = self.routes(route_review("orcarouter"))
+        prompt_cap = HTTPError(orca.adapter.url, 400, "", Message(), io.BytesIO(
+            b'{"error":{"code":"free_rate_limited","metadata":{"reason":"err_free_prompt_cap"}}}'))
+        with patch("urllib.request.OpenerDirector.open", side_effect=prompt_cap), \
+                self.assertRaises(ProviderError) as caught:
+            orca.adapter.invoke(orca.model, Request("task", "public", "code"))
+        self.assertEqual(caught.exception.status, 400)

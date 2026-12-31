@@ -539,8 +539,8 @@ downstream provider or endpoint slug. The operator verifies availability,
 provider-enforced free-only billing, quotas and applicable privacy terms, and
 records references and expiry timestamps. The controller
 checks that evidence before dispatch. Keep the API keys in your runtime secret
-bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY`, `MUNITO_API_KEY`, `GEMINI_API_KEY`, `ZAI_API_KEY`, `KILO_API_KEY` and `ZRO_API_KEY`, scoped to
-`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `api.eu.munito.ai`, `generativelanguage.googleapis.com`, `api.z.ai`, `ai-gateway.kilo.ai` and `zro.moonmath.ai` respectively.
+bindings as `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `REQUESTY_API_KEY`, `VAAYA_API_KEY`, `MUNITO_API_KEY`, `GEMINI_API_KEY`, `ZAI_API_KEY`, `KILO_API_KEY`, `ZRO_API_KEY`, `DL_API_KEY`, `CLOUDFLARE_API_TOKEN`, `ORCAROUTER_API_KEY`, `OPENTYPHOON_API_KEY`, `RUNCRATE_API_KEY` and `FLOPMESH_KEY`, scoped to
+`api.groq.com`, `openrouter.ai`, `router.requesty.ai`, `vaaya.ai`, `api.eu.munito.ai`, `generativelanguage.googleapis.com`, `api.z.ai`, `ai-gateway.kilo.ai`, `zro.moonmath.ai`, `api.dl.new`, `api.cloudflare.com`, `api.orcarouter.ai`, `api.opentyphoon.ai`, `api.runcrate.ai` and `flopmesh.com` respectively. `CLOUDFLARE_API_KEY`, `CLOUDFLARE_AUTH_TOKEN`, `DLNEW_API_KEY` and `FLOPMESH_API_KEY` are also accepted. deRouter's free messages need no key.
 
 The following example deliberately uses placeholders and expired reviews.
 Replace them only after verifying the actual route. To configure Groq, use
@@ -581,9 +581,9 @@ A service can always be used for the levels below its own too. You decide at eac
 
 | Tier | What their terms say | Services |
 | --- | --- | --- |
-| Private (`private`) | no sale, no training | Groq, OpenRouter, Requesty, Vaaya, Munito, models on your computer |
-| Public, never sold (`public`) | no sale, but may train | Google Gemini |
-| Public, may be sold (`open`) | no promise about sale | Z.ai, Kilo, Zro |
+| Private (`private`) | no sale, no training | Groq, OpenRouter, Requesty, Vaaya, Munito, dl.new, OrcaRouter, models on your computer |
+| Public, never sold (`public`) | no sale, but may train | Google Gemini, OpenTyphoon |
+| Public, may be sold (`open`) | no promise about sale | Z.ai, Kilo, Zro, Runcrate, FLOPMesh, deRouter, Cloudflare Workers AI |
 
 #### Private
 
@@ -626,6 +626,25 @@ A service can always be used for the levels below its own too. You decide at eac
   kept by default. It is a French company, and Relay uses its address for requests that stay in Europe. Its other companies are listed at
   `trust.munito.ai/subprocessors`. Free are 1,000,000 tokens a day, until 00:00 UTC, and 2.5 requests a minute. It promises only 2,000 tokens of answers a minute.
   More than that works while it has spare capacity, and otherwise Relay waits for the time that Munito names. Relay tells the model to think little. Buy no credit there: that ends the free use.
+- [dl.new](https://dl.new/free) is an OpenAI-compatible router at `https://api.dl.new/v1/chat/completions`, with a `dl_sk_` key. Only
+  `deepseek/deepseek-v4.1-flash-1214` is free. Terms read on 2026-12-30: the Free plan gives 10M DeepSeek tokens a week, counted with 95.5%
+  caching applied and reset Monday 00:00 UTC; no card and no overage. Sign in with GitHub, one Free account per person. It says it does not
+  store prompts or completions, keeps usage counts and a short safety summary for 90 days, and routes to independent providers whose terms
+  also apply. Relay counts raw tokens against the weekly limit, which is conservative when caching is lower. No free per-minute request
+  number is published; Relay uses its reviewed quota and the provider's refusal. No live request was tried.
+- [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/) is an OpenAI-compatible endpoint at
+  `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions`. Put the Cloudflare account ID in the route's
+  `account` field. It is `open` only: its Workers AI terms say zero data retention and no training of models, while its general privacy
+  policy has advertising-sharing exceptions, so Relay rejects any privacy classification above `open`. Use a Workers Free account with no
+  paid billing method; the free allocation is 10,000 neurons a day, reset at 00:00 UTC, and finite per model. Models Cloudflare marks as
+  requiring Workers Paid, such as DeepSeek V4.1 Flash, GLM 5.3 and Kimi K2, are excluded from the allowlist. Only one Cloudflare route is
+  allowed per account because the neurons are shared across models. No live request was tried.
+- [OrcaRouter](https://www.orcarouter.ai) is an OpenAI-compatible gateway at `https://api.orcarouter.ai/v1/chat/completions`. Free models
+  end in `-free` and never fall back to a paid model; the lineup rotates. Terms and privacy policy read on 2026-12-30: no prompt or output
+  content is stored or trained on, only usage metadata is kept, and upstream providers process the request under their own policies. The
+  free tier has 50 requests a day and per-minute limits; an account that never topped up also has a small undocumented per-request prompt
+  cap, returned as a 400 `err_free_prompt_cap`, so keep prompts short. Relay asks for the inline cost with `X-OrcaRouter-Include-Cost` and
+  rejects any answer whose cost is absent or not zero. Only one OrcaRouter route is allowed. No live request was tried.
 - A model on your own computer needs no account or key. Start any server that speaks the
   OpenAI chat protocol, such as llama.cpp's `llama-server` or Ollama, and add a route with
   `"provider": "local"`, its `port`, and the model name that the server reports. Requests go only to
@@ -650,6 +669,12 @@ A service can always be used for the levels below its own too. You decide at eac
   `gemini-4-hydrogen` solved every exercise of the [comparison](#compare-the-ai-models), so one can write and the other review. An answer took from a few
   seconds to almost three minutes. `gemini-3.5-flash-lite` usually needs about 3 seconds, and suits as a third model.
   A project with `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite` alone went from the plan to an accepted change. The daily limit was not reached.
+- [OpenTyphoon](https://docs.opentyphoon.ai/en/) is OpenAI-compatible at `https://api.opentyphoon.ai/v1/chat/completions`, with an API key
+  from its playground. Accepted free text models are `typhoon-v2.5-30b-a3b-instruct` and `typhoon-v2.1-12b-instruct`; OCR and speech
+  models are excluded. Terms and FAQ read on 2026-12-30: the API is free and collects usage data to improve the model and API, and says
+  it never shares data with third parties. So it is approved for public projects only. Free limits are 200 requests a minute and 5 a
+  second per model. It reports tokens but no cost. A refusal may name a retry time in its message; Relay reads it or waits a minute.
+  No live request was tried.
 
 #### Public, may be sold
 
@@ -666,6 +691,30 @@ A service can always be used for the levels below its own too. You decide at eac
   kept, and its promise not to train covers only paid ones. It says nothing about selling data. Nothing is charged without a plan or a usage pack. Error 402
   means that the budget is used up, so Relay asks again after an hour. With a plan or a pack, requests would cost money unnoticed, so buy none.
 - Munito, Kilo and Zro were not tried live, because no keys exist.
+- [Runcrate](https://www.runcrate.ai/inference/free) is OpenAI-compatible at `https://api.runcrate.ai/v1/chat/completions`. Accepted free
+  models are `deepseek-ai/DeepSeek-V4.1-Flash`, `zai-org/GLM-5.3-Flash`, `zai-org/GLM-5.3`, `openai/gpt-oss-120b` and
+  `Qwen/Qwen3.8-Flash`. Terms read on 2026-12-30: the free allowance is counted by the week, resets Monday 00:00 UTC, needs a GitHub
+  account at least 30 days old, and its amount is shown only in the dashboard. Free requests go to third-party providers under their own
+  terms; Runcrate says it does not train on or store prompts by default, but offers no upstream zero-retention, no-training or region
+  guarantee. So it is `open`. Relay requires zero cost from `X-LLM-Cost` or `usage.cost`. Turn Extra usage off and keep no balance there,
+  or requests after the free allowance would be billed. A 429 `free_allowance_used` carries a reset time and `Retry-After`; a 529
+  `overloaded` carries a short `Retry-After`; a very large free prompt is 413 `free_prompt_too_large`. Only one Runcrate route is allowed.
+  No live request was tried.
+- [FLOPMesh](https://flopmesh.com/broker) is an OpenAI-compatible testnet broker at `https://flopmesh.com/v1/chat/completions`, with a
+  free key from its index (`FLOPMESH_KEY`). Accepted are the zero-priced Qwen models on its live list: `qwen/qwen3-14b`,
+  `qwen/qwen2.5-14b-instruct`, `qwen/qwen3-32b-fp8`, `qwen/qwen3-4b` and `qwen/qwen3-8b`. It takes `max_tokens` and fixes sampling.
+  The broker allows 30 requests a minute but answers may take several minutes. Testnet sessions leave public traces: turn times,
+  amounts of work and fingerprints of prompts and replies, so keep private data out and use it only for `open` projects. Only one
+  FLOPMesh route is allowed. No live request was tried.
+- [deRouter](https://derouter.app/docs) is OpenAI-compatible at `https://api.derouter.app/v1/chat/completions` and needs no key for its
+  anonymous free messages. Only its default model `coder3101/gemma-4-31B-it-heretic-TEE` may be used, with no system prompt of
+  deRouter's and no web search. Terms and docs read on 2026-12-30: 10 messages a day per IP address and 6 a minute, at most 1,024 answer
+  tokens, from a shared daily budget that resets 00:00 UTC. It omits `Authorization` so a saved key cannot spend credit. The supplier
+  sees the whole message and answer, and deRouter does not promise not to sell, so it is `open`. A 429 `rate_limited` carries
+  `Retry-After`; anonymous quota refusals were observed in the docs without a time, for which Relay waits 10 minutes. Relay requires zero
+  cost from `usage.cost` or `x-derouter-cost-usd` and checks `x-derouter-model`. Relay's route quota uses the daily 10-message window;
+  the 6-a-minute provider limit is left to one request at a time and the provider's 429. Only one deRouter route per account is allowed.
+  No live request was tried.
 
 ### Settings of a route
 

@@ -215,7 +215,7 @@ PROVIDERS = (
     {
         "id": "dlnew",
         "name": "dl.new",
-        "status": "proposed (PR #34)",
+        "status": "current",
         "tier": "private",
         "account": "GitHub sign-in and dl_sk_ key; one Free account per person.",
         "methods": ("github", "account-key", "billing-state"),
@@ -231,14 +231,15 @@ PROVIDERS = (
     {
         "id": "cloudflare",
         "name": "Cloudflare Workers AI",
-        "status": "proposed (PR #34)",
-        "tier": "private",
+        "status": "current",
+        "tier": "open",
         "account": "Cloudflare account ID and API token; Workers Free account with no paid billing method.",
         "methods": ("account-key", "billing-state"),
         "checks": (
             "Account ID goes in the route's account field; token is CLOUDFLARE_API_TOKEN or an accepted alias.",
             "Use a Workers Free account with no paid billing method; 10,000 neurons a day reset at 00:00 UTC.",
             "Paid-plan-only models are excluded; one route per Cloudflare account for shared neurons.",
+            "Privacy is rated open only: advertising-sharing exceptions remain in Cloudflare's general policy, so private routing is rejected.",
         ),
         "shared_machine": "Use a separate Cloudflare account and token per collaborator; never share the account ID/token.",
         "sources": ("https://developers.cloudflare.com/workers-ai/platform/pricing/",),
@@ -247,7 +248,7 @@ PROVIDERS = (
     {
         "id": "orcarouter",
         "name": "OrcaRouter",
-        "status": "proposed (PR #34)",
+        "status": "current",
         "tier": "private",
         "account": "Account API key; free models end in -free and never fall back to a paid model.",
         "methods": ("account-key", "billing-state"),
@@ -263,7 +264,7 @@ PROVIDERS = (
     {
         "id": "opentyphoon",
         "name": "OpenTyphoon",
-        "status": "proposed (PR #34)",
+        "status": "current",
         "tier": "public",
         "account": "Playground API key; no signup identity check documented.",
         "methods": ("account-key",),
@@ -279,7 +280,7 @@ PROVIDERS = (
     {
         "id": "runcrate",
         "name": "Runcrate",
-        "status": "proposed (PR #34)",
+        "status": "current",
         "tier": "open",
         "account": "API key; needs a GitHub account at least 30 days old.",
         "methods": ("github", "account-key", "billing-state"),
@@ -295,7 +296,7 @@ PROVIDERS = (
     {
         "id": "flopmesh",
         "name": "FLOPMesh",
-        "status": "proposed (PR #34)",
+        "status": "current",
         "tier": "open",
         "account": "Free key from the FLOPMesh index (FLOPMESH_KEY).",
         "methods": ("account-key",),
@@ -311,7 +312,7 @@ PROVIDERS = (
     {
         "id": "derouter",
         "name": "deRouter",
-        "status": "proposed (PR #34)",
+        "status": "current",
         "tier": "open",
         "account": "No key for anonymous free messages; limited per IP address.",
         "methods": ("ip",),

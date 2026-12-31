@@ -393,11 +393,18 @@ const TIERS = [
     ["groq", "Groq", "https://console.groq.com/keys"], ["openrouter", "OpenRouter", "https://openrouter.ai/settings/keys"],
     ["requesty", "Requesty", "https://app.requesty.ai/sign-up"], ["vaaya", "Vaaya", "https://vaaya.ai/free-llm-api/key", "needs a GitHub account that is 90 days old"],
     ["munito", "Munito", "https://console.munito.ai/keys", "in Europe, needs a phone number"],
+    ["dlnew", "dl.new", "https://dl.new/keys", "free plan, GitHub sign-in"],
+    ["orcarouter", "OrcaRouter", "https://www.orcarouter.ai/console", "50 requests a day"],
     ["local", "A model on this computer", "", "nothing leaves it"]] },
   { level: "public", name: "Public, never sold", about: "They promise not to sell your data, but may train on it.", services: [
-    ["gemini", "Google Gemini", "https://aistudio.google.com/api-keys"]] },
+    ["gemini", "Google Gemini", "https://aistudio.google.com/api-keys"],
+    ["opentyphoon", "OpenTyphoon", "https://playground.opentyphoon.ai/api-key", "200 requests a minute; free requests improve the model"]] },
   { level: "open", name: "Public, may be sold", about: "They do not promise that they never sell what they get.", services: [
-    ["zai", "Z.ai", "https://z.ai/manage-apikey/apikey-list"], ["kilo", "Kilo", "https://app.kilo.ai/profile"], ["zro", "Zro", "https://zro.moonmath.ai"]] },
+    ["zai", "Z.ai", "https://z.ai/manage-apikey/apikey-list"], ["kilo", "Kilo", "https://app.kilo.ai/profile"], ["zro", "Zro", "https://zro.moonmath.ai"],
+    ["runcrate", "Runcrate", "https://www.runcrate.ai/dashboard/api-keys", "needs a GitHub account that is 30 days old"],
+    ["flopmesh", "FLOPMesh", "https://flopmesh.com/v1", "testnet; prompts leave public traces"],
+    ["derouter", "deRouter", "https://derouter.app", "no key; 10 messages a day, default model only"],
+    ["cloudflare", "Cloudflare Workers AI", "https://dash.cloudflare.com/profile/api-tokens", "open only until inference privacy terms are verified; use the account ID as the account; 10,000 neurons a day"]] },
 ];
 
 function quotaRow(name, quota) {
@@ -752,9 +759,11 @@ function newProject() {
 // Under Groq's enforced format this model left out required fields in 5 of 6 code exercises. See the README.
 const LOOSE_FORMAT = /gpt-oss-120b/;
 // These name JSON answers for their free models, and do not say that they enforce the exact form for them.
-const LOOSE_SERVICES = ["requesty", "vaaya", "zai", "kilo", "zro"];
+const LOOSE_SERVICES = ["requesty", "vaaya", "zai", "kilo", "zro", "dlnew", "cloudflare", "orcarouter", "opentyphoon",
+  "runcrate", "flopmesh", "derouter"];
 // These do not promise that they never sell data, so they get only projects that the person opened to such services.
 const MAY_SELL = TIERS.find(tier => tier.level === "open").services.map(([id]) => id);
+const DAY = 86400, WEEK = 7 * DAY, REVIEW_DAYS = 90;
 /** How much a request may use if the person chose nothing. The model on Requesty thinks at length, and its limits count only requests. Its answers end at 8,192 tokens. */
 const ROOM = { requests: 20, tokens: 150000, context: 20000, prompt: 6000, completion: 10000 };
 const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, completion: 8192 },
@@ -766,11 +775,29 @@ const ROOMS = { requesty: { tokens: 5000000, context: 40000, prompt: 14000, comp
   munito: { requests: 2, tokens: 900000, context: 40000, prompt: 14000, completion: 8000 },
   // These two publish no numbers for their free use.
   kilo: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },
-  zro: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 } };
+  zro: { requests: 5, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },
+  // Free plan: 10M DeepSeek V4.1 Flash tokens a week, counted with its cache discount. Stay below the real-token allowance.
+  dlnew: { requests: 10, tokens: 9000000, context: 40000, prompt: 14000, completion: 16000 },
+  // 10,000 neurons a day. The token amount that buys differs by model.
+  cloudflare: { requests: 5, tokens: 100000, context: 20000, prompt: 6000, completion: 8000 },
+  // 50 free requests a day, with a smaller undocumented prompt cap on an account that never topped up.
+  orcarouter: { requests: 45, tokens: 1000000, context: 12000, prompt: 3000, completion: 8000 },
+  // 200 requests a minute and 5 a second on the free tier.
+  opentyphoon: { requests: 180, tokens: 5000000, context: 40000, prompt: 14000, completion: 16000 },
+  // Free weekly allowance on five open models; its amount is shown in the dashboard, not published.
+  runcrate: { requests: 20, tokens: 1000000, context: 40000, prompt: 14000, completion: 16000 },
+  // 30 requests a minute on free testnet GPUs whose answers can be slow.
+  flopmesh: { requests: 25, tokens: 5000000, context: 30000, prompt: 10000, completion: 16000 },
+  // 10 anonymous messages a day and 6 a minute, at most 1,024 tokens per answer.
+  derouter: { requests: 10, tokens: 50000, context: 12000, prompt: 6000, completion: 1024 } };
+// The free allowance window of each service, where it is not one minute for requests and one day for tokens.
+// deRouter's daily 10-message window is enforced here; its 6-a-minute limit is left to one request at a time and the provider's 429.
+const SPANS = { dlnew: { tokens: WEEK }, orcarouter: { requests: DAY }, runcrate: { tokens: WEEK }, derouter: { requests: DAY } };
 /** Groq's free plan lets Qwen write 1,000 tokens a minute, so an answer may not be longer. That is enough for a review. */
 const ONLY_REVIEWS = v => v.provider === "groq" && /^qwen\//.test(v.model.trim());
 const REVIEWER = { ...ROOM, completion: 1000 };
-const DAY = 86400, REVIEW_DAYS = 90;
+// deRouter serves anonymous free messages without an API key; a key would allow paid credit use.
+const needsKey = v => v.provider !== "local" && v.provider !== "derouter";
 const today = () => new Date().toISOString().slice(0, 10);
 
 /** Import a reviewed, site-specific UI recipe; no live website is presumed eligible. */
@@ -820,15 +847,20 @@ function editService(entry, replaces) {
       options: TIERS.map(({ name, services }) => [name, services.map(([id, title]) => [id, title])]) },
     { name: "model", label: "Model", value: old.model, required: true, suggestions: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b",
       "google/gemma-4-31b-it", "deepseek/deepseek-v4.1-flash:free", "gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite", "deepseek-ai/deepseek-v4.1-flash-1214",
-      "glm-4.7-flash", "prime-intellect/intellect-4:free", "deepseek-v4.1-flash"],
-      help: "The exact name that the service uses. On OpenRouter, Vaaya and Kilo it has to end in :free. Accepted are only google/gemma-4-31b-it on Requesty, deepseek-ai/deepseek-v4.1-flash-1214 on Munito, "
-        + "deepseek-v4.1-flash on Zro, and glm-4.7-flash and glm-4.5-flash on Z.ai." },
+      "glm-4.7-flash", "prime-intellect/intellect-4:free", "deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1214",
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/google/gemma-4-26b-a4b-it", "@cf/openai/gpt-oss-120b",
+      "deepseek/deepseek-v4.1-flash-1214-free", "z-ai/glm-5.3-flash-free", "typhoon-v2.5-30b-a3b-instruct", "typhoon-v2.1-12b-instruct",
+      "deepseek-ai/DeepSeek-V4.1-Flash", "zai-org/GLM-5.3-Flash", "zai-org/GLM-5.3", "Qwen/Qwen3.8-Flash", "qwen/qwen3-14b",
+      "coder3101/gemma-4-31B-it-heretic-TEE"],
+      help: "The exact name that the service uses. On OpenRouter, Vaaya and Kilo it has to end in :free. OrcaRouter free models end in -free. Accepted are only google/gemma-4-31b-it on Requesty, "
+        + "deepseek-ai/deepseek-v4.1-flash-1214 on Munito, deepseek-v4.1-flash on Zro, glm-4.7-flash and glm-4.5-flash on Z.ai, dl.new's deepseek/deepseek-v4.1-flash-1214, "
+        + "Cloudflare's free text models, OpenTyphoon's two text models, Runcrate's five free models, FLOPMesh's Qwen models, and deRouter's default model." },
     { name: "endpoint", label: "OpenRouter provider", value: old.endpoint, required: true, show: v => v.provider === "openrouter",
       help: "The provider behind the model whose terms you checked, such as name/fp8." },
     { name: "port", label: "Port of the model server", type: "number", min: 1, max: 65535, value: old.port ?? 8080, required: true,
       show: v => v.provider === "local" },
-    { name: "key", label: "API key", type: "password", autocomplete: "off", show: cloud,
-      help: "Saved only on this computer, in a file that only you can open. Leave this empty to use the saved key." },
+    { name: "key", label: "API key", type: "password", autocomplete: "off", show: needsKey,
+      help: "Saved only on this computer, in a file that only you can open. Leave this empty to use the saved key. deRouter needs no key here." },
     { name: "free", label: "I checked today that this account is on the free plan and cannot be charged", type: "checkbox",
       required: isNew, show: cloud, help: "Buy no credit there, and on Vaaya leave \"Keep going on credit\" off."
         + (isNew ? "" : ` Tick this and the next box to extend the review by ${REVIEW_DAYS} days.`) },
@@ -852,10 +884,10 @@ function editService(entry, replaces) {
       options: [...(isNew ? [["", "Choose for me"]] : []), ["all", "Everything"], ["reviews", "Only review the changes of other models"]],
       help: "For a model that judges well, but may only give short answers." },
     { name: "account", label: "Name of the account", value: old.account ?? "main", required: true, advanced: true,
-      help: "Any short name without spaces. Use the same one for every model of a service." },
-    { name: "requests", label: "Requests per minute", type: "number", min: 1, value: quotas.requests?.limit, advanced: true, show: cloud },
-    { name: "tokens", label: "Tokens per day", type: "number", min: 1, value: quotas.tokens?.limit, advanced: true, show: cloud,
-      help: "Stay below the limits that your account shows. Leave these numbers empty to use what fits the service." },
+      help: "Any short name without spaces. Use the same one for every model of a service. On Cloudflare, use the account ID." },
+    { name: "requests", label: "Requests per window", type: "number", min: 1, value: quotas.requests?.limit, advanced: true, show: cloud },
+    { name: "tokens", label: "Tokens per window", type: "number", min: 1, value: quotas.tokens?.limit, advanced: true, show: cloud,
+      help: "Stay below the limits that your account shows. Leave these numbers empty to use the service's default window, such as a week for dl.new and Runcrate." },
     { name: "format", label: "Form of its answers", type: "select", value: isNew ? "" : old.plan_format ?? "json_object", advanced: true,
       options: [...(isNew ? [["", "Choose for me"]] : []), ["json_schema", "Enforced by the service"], ["json_object", "Only asked for"]],
       help: "If many answers are not in the required format, try the other one." },
@@ -869,7 +901,7 @@ function editService(entry, replaces) {
       : { reference: old[part].reference, valid_until: old[part].valid_until };
     const onlyReviews = v.work ? v.work === "reviews" : ONLY_REVIEWS(v);
     const room = name => v[name] || { ...(ONLY_REVIEWS(v) ? REVIEWER : ROOM), ...ROOMS[v.provider] }[name];  // An empty number is NaN.
-    const window = (name, seconds) => quotas[name]?.window_seconds ?? seconds;
+    const window = (name, seconds) => quotas[name]?.window_seconds ?? SPANS[v.provider]?.[name] ?? seconds;
     return api("services", { replaces, key: v.key || undefined, entry: {
       provider: v.provider, account: v.account, model: v.model.trim(), priority: v.priority,
       ...(v.provider === "openrouter" ? { endpoint: v.endpoint.trim() } : {}), ...(v.provider === "local" ? { port: v.port } : {}),

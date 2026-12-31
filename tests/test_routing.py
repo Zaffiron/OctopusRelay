@@ -119,6 +119,25 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(len(primary.calls), 3)
         self.assertEqual(len(backup.calls), 1)
 
+    def test_overload_retry_after_sets_the_wait(self):
+        adapter = ScriptedAdapter(ProviderError(529, retry_after=30))
+        route = self.route("provider", adapter)
+        with self.app(route) as app:
+            pid = app.plan("demo", [], policy="zero-cost")
+            app.run(pid)
+            task = self.tasks(app, pid)[0]
+            self.assertEqual((task["state"], task["retry_at"]), ("RETRY_WAIT", 130))
+            self.assertEqual(app.db.execute("SELECT cooldown_until FROM provider_state").fetchone()[0], 130)
+
+    def test_large_5xx_retry_after_is_bounded(self):
+        adapter = ScriptedAdapter(ProviderError(503, retry_after=10 ** 6))
+        route = self.route("provider", adapter)
+        with self.app(route) as app:
+            pid = app.plan("demo", [], policy="zero-cost")
+            app.run(pid)
+            task = self.tasks(app, pid)[0]
+            self.assertEqual((task["state"], task["retry_at"]), ("RETRY_WAIT", 400))
+
     def test_all_routes_exhausted_waits_for_enough_quota(self):
         adapter = ScriptedAdapter()
         route = self.route("provider", adapter, quotas={

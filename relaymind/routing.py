@@ -20,6 +20,8 @@ class Admission:
 # How long a task waits for a preferred route before one of the others may have it.
 PATIENCE_SECONDS = 600
 PATIENCE_FAILURES = 3
+# A provider-named wait on a 5xx must not override bounded backoff indefinitely.
+MAX_TRANSIENT_WAIT = 300
 
 
 class Router:
@@ -225,7 +227,11 @@ class Router:
         elif error.status is None or 500 <= error.status < 600:
             reason = "transient_failure"
             failures = min(8, (state["transient_failures"] if state else 0) + 1)
-            cooldown = self.clock() + 2 ** (failures - 1) + self.jitter(0, 1)
+            delay = error.retry_after
+            if type(delay) in (int, float) and math.isfinite(delay) and delay >= 0:
+                cooldown = self.clock() + max(min(delay, MAX_TRANSIENT_WAIT), 2 ** (failures - 1))
+            else:
+                cooldown = self.clock() + 2 ** (failures - 1) + self.jitter(0, 1)
         else:
             return "request_rejected"
         self.db.execute(

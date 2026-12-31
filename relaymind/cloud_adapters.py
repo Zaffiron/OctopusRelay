@@ -3,7 +3,7 @@
 import json
 import re
 import time
-from datetime import timezone
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
@@ -74,6 +74,7 @@ class ChatAdapter:
     # The seconds to wait after a 429 without a time. With None, the route stops until someone looks at it.
     unnamed_wait = None
     busy = b""
+    requires_key = True
     timeouts = {"work": 30, "plan": 30, "list": 60, **TIMEOUT_SECONDS}
 
     def __init__(self, *, credential, model, prompt_token_limit, completion_token_limit,
@@ -123,6 +124,9 @@ class ChatAdapter:
     def _options(self):
         return {}
 
+    def _headers(self):
+        return {}
+
     def _check_response(self, payload, headers):
         if payload.get("model") != self._model:
             raise RouteSafetyError()
@@ -130,10 +134,10 @@ class ChatAdapter:
     def invoke(self, model, request):
         if model != self._model:
             raise RouteSafetyError()
-        credential = self._credential()
-        if not credential or credential.strip() != credential or not credential.isascii() or any(
+        credential = self._credential() if self.requires_key else None
+        if self.requires_key and (not credential or credential.strip() != credential or not credential.isascii() or any(
             not 33 <= ord(char) <= 126 for char in credential
-        ):
+        )):
             raise ProviderError(401)
         structured = STRUCTURED.get(request.kind)
         payload = {
@@ -148,13 +152,12 @@ class ChatAdapter:
         }
         if structured:
             payload["response_format"] = response_format(request.kind, self._plan_format)
-        http_request = Request(
-            self.url, data=json.dumps(payload).encode(), method="POST",
-            headers={"Authorization": f"Bearer {credential}", "Content-Type": "application/json",
-                     "Accept": "application/json",
-                     # Cloudflare, in front of Groq, refuses urllib's default agent with a 403.
-                     "User-Agent": "relaymind/0.1"},
-        )
+        headers = {"Content-Type": "application/json", "Accept": "application/json",
+                   # Cloudflare, in front of Groq, refuses urllib's default agent with a 403.
+                   "User-Agent": "relaymind/0.1", **self._headers()}
+        if credential is not None:
+            headers["Authorization"] = f"Bearer {credential}"
+        http_request = Request(self.url, data=json.dumps(payload).encode(), method="POST", headers=headers)
         try:
             with self._opener.open(http_request, timeout=self.timeouts[request.kind]) as response:
                 delay = self._retry_delay(response.headers, time.time())
@@ -220,6 +223,15 @@ class GroqAdapter(ChatAdapter):
         return {"reasoning_effort": "low", "reasoning_format": "hidden"} if self._model.startswith("qwen/") else {}
 
 
+def _is_zero_cost(value):
+    if value is None:
+        return False
+    try:
+        return Decimal(str(value)) == 0
+    except (InvalidOperation, ValueError):
+        return False
+
+
 def require_zero_cost(payload):
     """Quarantine unexpected, unparseable or missing cost evidence."""
     usage = payload.get("usage")
@@ -231,6 +243,31 @@ def require_zero_cost(payload):
         except InvalidOperation:
             pass
     raise RouteSafetyError()
+
+
+def require_zero_cost_evidence(payload, headers=None, *, usage_fields=("cost",), header=None, required=True):
+    """Accept zero cost from a reported usage field or response header. Any reported nonzero cost parks the route."""
+    usage = payload.get("usage")
+    seen = False
+    if isinstance(usage, dict):
+        for field in usage_fields:
+            if field in usage:
+                seen = True
+                if not _is_zero_cost(usage.get(field)):
+                    raise RouteSafetyError()
+    if header and headers is not None:
+        value = headers.get(header)
+        if value is not None:
+            seen = True
+            if not _is_zero_cost(value):
+                raise RouteSafetyError()
+    if required and not seen:
+        raise RouteSafetyError()
+
+
+def reject_nonzero_cost(payload, headers=None, *, usage_fields=("cost", "cost_usd"), header=None):
+    """Check any cost the service reports, without demanding one from services that never report cost."""
+    require_zero_cost_evidence(payload, headers, usage_fields=usage_fields, header=header, required=False)
 
 
 def require_same_model(payload, model):
@@ -370,6 +407,117 @@ class ZroAdapter(ChatAdapter):
 
     def _check_response(self, payload, headers):
         require_same_model(payload, self._model)
+
+
+class DlNewAdapter(ChatAdapter):
+    url = "https://api.dl.new/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 600  # The free weekly budget resets Monday 00:00 UTC and a refusal need not name a time.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 600)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        reject_nonzero_cost(payload, headers)
+
+
+DlAdapter = DlNewAdapter
+
+
+class CloudflareAdapter(ChatAdapter):
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 600  # The daily neuron allocation resets at 00:00 UTC.
+
+    def __init__(self, *, account, **kwargs):
+        super().__init__(**kwargs)
+        self.url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        reject_nonzero_cost(payload, headers)
+
+
+class OrcaRouterAdapter(ChatAdapter):
+    url = "https://api.orcarouter.ai/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 30  # A saturated free channel asks for a short pause; free windows carry Retry-After.
+
+    def _headers(self):
+        # Ask for inline cost evidence so a paid fallback cannot pass unnoticed.
+        return {"X-OrcaRouter-Include-Cost": "true"}
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        require_zero_cost_evidence(payload, headers, usage_fields=("cost_usd", "cost"))
+
+
+class OpenTyphoonAdapter(ChatAdapter):
+    url = "https://api.opentyphoon.ai/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 60  # The free tier is 200 requests a minute, 5 a second.
+
+    def _refusal(self, error):
+        if error.code == 429:
+            header_delay = retry_after(error.headers.get("Retry-After"), time.time()) if error.headers else None
+            if header_delay is not None:
+                return ProviderError(429, retry_after=header_delay)
+            try:
+                text = error.read(MAX_RESPONSE_BYTES)
+            except (OSError, HTTPException):
+                text = b""
+            match = re.search(rb"retry after ([0-9T:.+\-Z]+)", text, re.IGNORECASE)
+            if match:
+                try:
+                    when = datetime.fromisoformat(match[1].decode("ascii").rstrip(".,\"'").replace("Z", "+00:00"))
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    delay = when.timestamp() - time.time()
+                    if 0 < delay <= MAX_RESET_SECONDS:
+                        return ProviderError(429, retry_after=delay)
+                except (UnicodeDecodeError, ValueError, OverflowError):
+                    pass
+            return ProviderError(429, retry_after=self.unnamed_wait)
+        return super()._refusal(error)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        reject_nonzero_cost(payload, headers)
+
+
+class RuncrateAdapter(ChatAdapter):
+    url = "https://api.runcrate.ai/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 600  # The weekly free allowance resets Monday 00:00 UTC; overloads name a short Retry-After.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 300)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        require_zero_cost_evidence(payload, headers, usage_fields=("cost", "cost_usd"), header="X-LLM-Cost")
+
+
+class FlopMeshAdapter(ChatAdapter):
+    url = "https://flopmesh.com/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    unnamed_wait = 60  # The free gateway allows 30 requests a minute.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 300)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        reject_nonzero_cost(payload, headers)
+
+
+class DeRouterAdapter(ChatAdapter):
+    url = "https://api.derouter.app/v1/chat/completions"
+    completion_limit_field = "max_tokens"
+    requires_key = False  # Anonymous free messages must omit Authorization; only the default model is free.
+    unnamed_wait = 600  # Free messages reset at 00:00 UTC and all visitors share the daily budget.
+    timeouts = dict.fromkeys(ChatAdapter.timeouts, 300)
+
+    def _check_response(self, payload, headers):
+        require_same_model(payload, self._model)
+        answered = headers.get("x-derouter-model") if headers is not None else None
+        if answered is not None and (not isinstance(answered, str) or model_name(answered) != model_name(self._model)):
+            raise RouteSafetyError()
+        require_zero_cost_evidence(payload, headers, usage_fields=("cost", "cost_usd"), header="x-derouter-cost-usd")
 
 
 class LocalAdapter(ChatAdapter):
