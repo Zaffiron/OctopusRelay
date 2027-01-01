@@ -146,3 +146,24 @@ def summary(app, *, min_samples=MIN_SAMPLES):
         for skill, stat in skills.items():
             _finish(stat, min_samples)
     return {"min_samples": min_samples, "confidence": CONFIDENCE, "routes": routes}
+
+
+def combine(summaries):
+    """Pool several folder summaries into one track record, then recompute rates and intervals."""
+    summaries = list(summaries)
+    min_samples = summaries[0]["min_samples"] if summaries else MIN_SAMPLES
+    confidence = summaries[0]["confidence"] if summaries else CONFIDENCE
+    routes = {}
+    for summary in summaries:
+        for route, skills in summary.get("routes", {}).items():
+            for skill, stat in skills.items():
+                pooled = routes.setdefault(route, {}).setdefault(skill, _bucket())
+                for name in ("attempts", "decided", "successes", "failures", "not_answered"):
+                    pooled[name] += stat.get(name, 0)
+                for field in ("failures_by_reason", "not_answered_by_reason"):
+                    for reason, count in stat.get(field, {}).items():
+                        pooled[field][reason] = pooled[field].get(reason, 0) + count
+    for skills in routes.values():
+        for skill, stat in skills.items():
+            _finish(stat, min_samples)
+    return {"min_samples": min_samples, "confidence": confidence, "routes": routes}

@@ -616,13 +616,13 @@ function historyPage(providers, outcomes) {
         el("td", { dataset: { name: "Failure log" } }, log)));
     }
   }
-  return el("section", { className: "wide compare" }, el("h2", {}, "What each AI has done here"),
-    el("p", { className: "quiet" }, "Every attempt in this folder is kept, including failures. A success rate is shown "
-      + `after ${min} judged answers; the range is a ${outcomes?.confidence ?? 95}% confidence interval. Rate limits and `
-      + "other failures to answer are kept separately and do not count as wrong answers."),
+  return el("section", { className: "wide compare" }, el("h2", {}, "What each AI has done across your folders"),
+    el("p", { className: "quiet" }, "Every attempt in your folders is kept, including failures, and counts together over "
+      + `time. A success rate is shown after ${min} judged answers; the range is a ${outcomes?.confidence ?? 95}% `
+      + "confidence interval. Rate limits and other failures to answer are kept separately and do not count as wrong answers."),
     rows.length ? el("table", {},
       el("thead", {}, el("tr", {}, ["Model", "What", "Result", "Failure log"].map(text => el("th", { scope: "col" }, text)))),
-      el("tbody", {}, rows)) : el("p", { className: "quiet" }, "No AI task has been tried yet."));
+      el("tbody", {}, rows)) : el("p", { className: "quiet" }, "No AI task has been tried in your folders yet."));
 }
 
 async function act(button, path, body = {}) {

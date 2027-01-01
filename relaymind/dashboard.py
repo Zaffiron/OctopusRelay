@@ -12,6 +12,7 @@ import re
 import secrets
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -342,6 +343,19 @@ class Dashboard(ThreadingHTTPServer):
     def view(self, number, routes=()):
         return controller(self.folder(number), routes=routes, lease=False)
 
+    def folder_outcomes(self, number, app):
+        """Pool the kept attempt history of every configured folder for the track record."""
+        summaries = [outcomes.summary(app)]
+        for index, folder in enumerate(self.folders):
+            if index == number:
+                continue
+            try:
+                with self.view(index) as other:
+                    summaries.append(outcomes.summary(other))
+            except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError):
+                continue  # A folder moved away or cannot be read now; the others still count.
+        return outcomes.combine(summaries)
+
     def runs_in(self, number):
         with self.changing:
             if number not in self.runs:
@@ -427,7 +441,8 @@ class Dashboard(ThreadingHTTPServer):
                 if comparison:
                     comparison.update(self.runs_in(number).state(comparison["id"]))
                 return {"now": app.router.clock(), "comparison": comparison, "record": benchmark.record(app),
-                        "outcomes": outcomes.summary(app), "account_checks": account_checks.payload(), "providers": [
+                        "outcomes": self.folder_outcomes(number, app), "account_checks": account_checks.payload(),
+                        "providers": [
                     {**route, "entry": entries.get(route["key"]), "server": servers.get(route["key"])} for route in provider_list(app)]}
         if path == "comparison" and method == "POST":
             with self.view(number, self.load_routes()) as app:

@@ -1,9 +1,13 @@
 import json
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 
 from relaymind import outcomes
+from relaymind.controller import controller
+from relaymind.dashboard import Dashboard
+from relaymind.repository import Repository
 from relaymind.store import (MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8,
                              SCHEMA, VERSION, connect)
 from tests.test_coding import RepositoryCase
@@ -131,6 +135,47 @@ class OutcomeTests(RepositoryCase):
             stat = outcomes.summary(app)["routes"]["one/local/echo"]["work"]
         self.assertEqual(tuple(row), ("one/local/echo", "work", "COMMITTED"))
         self.assertEqual((stat["successes"], stat["decided"], stat["enough"]), (1, 1, False))
+
+    def test_dashboard_pools_outcomes_from_all_folders_to_reach_the_sample_size(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        other = Path(temporary.name) / "other"
+        Repository.init(str(other))
+        with self.app() as app:
+            pid = self.project(app)
+            tid = self.task(app, pid)
+            for _ in range(19):
+                self.attempt(app, tid, "one/local/echo", "COMMITTED", kind="code")
+        with controller(other, lease=False) as app:
+            self._projects = 0
+            pid = self.project(app)
+            tid = self.task(app, pid)
+            self.attempt(app, tid, "one/local/echo", "CHECK_FAILED", kind="code", check="timeout")
+        server = Dashboard([Path(self.repo), other], lambda: ())
+        self.addCleanup(server.server_close)
+        data = server._in_folder("GET", 0, "providers", {})
+        code = data["outcomes"]["routes"]["one/local/echo"]["code"]
+        self.assertEqual((code["decided"], code["successes"], code["failures"], code["enough"]),
+                         (20, 19, 1, True))
+        self.assertEqual(code["failures_by_reason"], {"timeout": 1})
+        self.assertEqual(data["outcomes"]["routes"]["one/local/echo"]["code"]["attempts"], 20)
+
+    def test_combine_pools_raw_counts_and_recomputes_the_interval(self):
+        one = {"min_samples": 20, "confidence": 95.0, "routes": {"r/local/echo": {"code": {
+            "attempts": 10, "decided": 10, "successes": 8, "failures": 2, "not_answered": 1,
+            "failures_by_reason": {"check_failed": 2}, "not_answered_by_reason": {"rate_limited": 1}}}}}
+        two = {"min_samples": 20, "confidence": 95.0, "routes": {"r/local/echo": {"code": {
+            "attempts": 10, "decided": 10, "successes": 6, "failures": 4, "not_answered": 2,
+            "failures_by_reason": {"check_failed": 3, "timeout": 1},
+            "not_answered_by_reason": {"transient_failure": 2}}}}}
+        pooled = outcomes.combine([one, two])["routes"]["r/local/echo"]["code"]
+        self.assertEqual((pooled["attempts"], pooled["decided"], pooled["successes"], pooled["failures"],
+                          pooled["not_answered"], pooled["enough"]), (20, 20, 14, 6, 3, True))
+        self.assertEqual(pooled["failures_by_reason"], {"check_failed": 5, "timeout": 1})
+        self.assertEqual(pooled["not_answered_by_reason"], {"rate_limited": 1, "transient_failure": 2})
+        low, high = outcomes.wilson(14, 20)
+        self.assertEqual((pooled["low"], pooled["high"]), (round(low, 4), round(high, 4)))
+        self.assertEqual(outcomes.combine([]), {"min_samples": 20, "confidence": 95.0, "routes": {}})
 
     def test_version_8_database_is_upgraded_with_attempt_kinds(self):
         path = Path(self.repo, "old.db")
