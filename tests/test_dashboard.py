@@ -353,7 +353,7 @@ class AppTests(AppCase):
         output.write_text("mine")  # Git must not write over it.
         self.assertIn("Nothing was changed", self.ask("POST", path + "/merge", {}, status=400)["error"])
         self.git("add", "-A")
-        self.assertIn("not committed", self.ask("POST", path + "/merge", {}, status=400)["error"])
+        self.assertIn("does not fit", self.ask("POST", path + "/merge", {}, status=400)["error"])
         self.git("-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "mine")
         self.assertIn("same places", self.ask("POST", path + "/merge", {}, status=400)["error"])
         self.assertEqual((output.read_text(), self.git("status", "--porcelain")), ("mine", ""))
@@ -361,6 +361,20 @@ class AppTests(AppCase):
         self.ask("POST", path + "/merge", {})
         self.assertEqual((output.read_text(), self.git("status", "--porcelain")), ("first\n", ""))
         self.assertTrue(self.project()["merged"])
+
+    def test_unrelated_uncommitted_change_does_not_block_merge(self):
+        Path(self.repo, "notes.txt").write_text("one\n")
+        self.git("add", "notes.txt")
+        self.git("-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "notes")
+        with controller(self.repo, routes=[self.route("one", ScriptedAdapter())]) as app:
+            app.plan("demo", ["first"], policy="zero-cost")
+            app.run(1)
+        Path(self.repo, "notes.txt").write_text("my change\n")
+        with controller(self.repo) as app:
+            app.merge(1)
+        self.assertEqual(Path(self.repo, "notes.txt").read_text(), "my change\n")
+        self.assertEqual(Path(self.repo, "relaymind-output/task-1.txt").read_text(), "first\n")
+        self.assertEqual(self.git("status", "--porcelain"), "M notes.txt")
 
     def test_the_result_never_replaces_ignored_files(self):
         """By default git merge overwrites these without a word, and so does a merge that it undoes again."""
@@ -646,9 +660,6 @@ while [ -e '{self.home}/wait' ]; do sleep .02; done
             self.assertEqual(made.read_bytes(), b"one\r\n")
             self.assertEqual(Path(self.repo, "text.txt").read_bytes(), b"one\r\ntwo\r\n")
             self.assertEqual(git(["git", "-c", "core.autocrlf=true", "status", "--porcelain"]).stdout, "")
-            Path(self.repo, "text.txt").write_bytes(b"mine\r\n")
-            with controller(self.repo) as app, self.assertRaisesRegex(ValueError, "not committed"):
-                app.merge(old)
             # The same address with another repository in it is another project.
             (Repository(self.repo).common / "relaymind" / "id").unlink()
             self.assertNotEqual(Repository(self.repo).state(), state)

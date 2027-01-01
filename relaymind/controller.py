@@ -235,11 +235,13 @@ class Controller:
         return self.repo.contains("HEAD", self.repo.head(self.project(pid)["ref"]))
 
     def merge(self, pid):
-        """Bring the accepted work into the person's current branch and files, or change nothing."""
+        """Bring the accepted work into the person's current branch and files, or change nothing.
+
+        Unrelated uncommitted changes stay in place: git itself refuses only when the
+        merge would overwrite a changed file or conflict with it.
+        """
         head = self._project_head(self.project(pid))
         line_ends = self.repo.line_ends()
-        if self.repo.git(*line_ends, "status", "--porcelain", "--untracked-files=no"):
-            raise ValueError("The folder has changes that are not committed yet. Commit or undo them first")
         try:
             merged = self.repo.combine(self.repo.head("HEAD"), head)
             if merged:
