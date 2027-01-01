@@ -450,7 +450,7 @@ class Dashboard(ThreadingHTTPServer):
                     app.pause(pid, True)
         elif (method, kind, action) == ("POST", "projects", "merge"):
             with self.view(number) as app:
-                app.merge(pid)
+                return app.merge(pid) or {}
         elif (method, kind) == ("POST", "projects") and action in ("add", "replan", "keep"):
             with self.view(number) as app:
                 if action == "add":

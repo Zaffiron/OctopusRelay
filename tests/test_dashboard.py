@@ -376,6 +376,34 @@ class AppTests(AppCase):
         self.assertEqual(Path(self.repo, "relaymind-output/task-1.txt").read_text(), "first\n")
         self.assertEqual(self.git("status", "--porcelain"), "M notes.txt")
 
+    def test_overlapping_uncommitted_file_is_backed_up_before_merge(self):
+        Path(self.repo, "start_game.py").write_text("start\n")
+        self.git("add", "start_game.py")
+        self.git("-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "start")
+        with controller(self.repo, routes=[self.route("one", ScriptedAdapter())]) as app:
+            pid = app.plan("demo", ["first"], policy="zero-cost")
+            project = app.project(pid)
+            base = app.repo.head("HEAD")
+        work = self.home / "merge-work"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(work), base], cwd=self.repo, check=True)
+        try:
+            (work / "start_game.py").write_text("relay\n")
+            subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", "add", "start_game.py"],
+                           cwd=work, check=True)
+            subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm", "relay"],
+                           cwd=work, check=True)
+            revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, check=True, capture_output=True,
+                                      text=True).stdout.strip()
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", str(work)], cwd=self.repo, check=True)
+        Path(self.repo, "start_game.py").write_text("mine\n")
+        with controller(self.repo) as app:
+            app._project_head = lambda _project: revision
+            result = app.merge(pid)
+        self.assertEqual(result, {"backups": ["start_game.py.local-backup"]})
+        self.assertEqual(Path(self.repo, "start_game.py").read_text(), "relay\n")
+        self.assertEqual(Path(self.repo, "start_game.py.local-backup").read_text(), "mine\n")
+
     def test_the_result_never_replaces_ignored_files(self):
         """By default git merge overwrites these without a word, and so does a merge that it undoes again."""
         name, folder = "relaymind-output/task-1.txt", "relaymind-output"

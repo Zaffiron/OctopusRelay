@@ -6,7 +6,7 @@ import subprocess
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from . import benchmark, goal, sandbox
 from .changes import MAX_REJECTED_CHANGES, STUCK_AFTER, ChangeError, apply_changes, on_top_of, parse_answer
@@ -238,19 +238,65 @@ class Controller:
         """Bring the accepted work into the person's current branch and files, or change nothing.
 
         Unrelated uncommitted changes stay in place: git itself refuses only when the
-        merge would overwrite a changed file or conflict with it.
+        merge would overwrite a changed file or conflict with it. If an unstaged local
+        change overlaps a file that the result replaces, keep its bytes in a
+        ``.local-backup`` sidecar and retry once, so the app stays usable from a phone.
         """
         head = self._project_head(self.project(pid))
         line_ends = self.repo.line_ends()
         try:
             merged = self.repo.combine(self.repo.head("HEAD"), head)
             if merged:
-                self.repo.git(*line_ends, "merge", "--ff-only", "--no-overwrite-ignore", "-q", merged)
-                return
+                try:
+                    self.repo.git(*line_ends, "merge", "--ff-only", "--no-overwrite-ignore", "-q", merged)
+                    return {}
+                except subprocess.CalledProcessError:
+                    backups = self._backup_local_overlaps(merged, line_ends)
+                    if not backups:
+                        raise
+                    try:
+                        self.repo.git(*line_ends, "merge", "--ff-only", "--no-overwrite-ignore", "-q", merged)
+                    except subprocess.CalledProcessError:
+                        self._restore_backups(backups, line_ends)
+                        raise
+                    return {"backups": [backup.relative_to(Path(self.repo.directory)).as_posix()
+                                        for _, backup, _ in backups]}
             reason = "Your own files changed in the same places meanwhile"
         except subprocess.CalledProcessError as error:
             reason = (error.stderr or error.stdout).decode(errors="replace").strip()
         raise ValueError(f"The result does not fit into your files. Nothing was changed. {reason}")
+
+    def _backup_local_overlaps(self, merged, line_ends):
+        result_paths = set(self.repo.git(*line_ends, "diff", "--name-only", "HEAD", merged).splitlines())
+        local_paths = set(self.repo.git(*line_ends, "diff", "--name-only", "HEAD").splitlines())
+        overlaps = sorted(result_paths & local_paths)
+        backups = []
+        try:
+            for relative in overlaps:
+                source = Path(self.repo.directory, relative)
+                if not source.exists():
+                    continue
+                backup = source.with_name(source.name + ".local-backup")
+                number = 2
+                while backup.exists():
+                    backup = source.with_name(f"{source.name}.local-backup.{number}")
+                    number += 1
+                original = source.read_bytes()
+                backup.write_bytes(original)
+                self.repo.git(*line_ends, "restore", "--worktree", "--", relative)
+                backups.append((relative, backup, original))
+        except Exception:
+            self._restore_backups(backups, line_ends)
+            raise
+        return backups
+
+    def _restore_backups(self, backups, line_ends):
+        for relative, backup, original in backups:
+            try:
+                Path(self.repo.directory, relative).write_bytes(original)
+                backup.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def retry(self, tid, hint=""):
         """Give a task that stopped with NEEDS_REVIEW new tries, with a hint for the models if there is one."""

@@ -367,7 +367,10 @@ function projectPage(project) {
         !project.merged && el("button", { type: "button", className: "action plain", dataset: { key: "merge" }, onclick: () => ask({
           title: "Put the result into your files?", fields: [], button: "Put into my files",
           text: `${finished ? "" : complete ? "The result was not found to do all that you asked for yet. " : "Not all tasks are done yet. "}This merges the accepted work into the current branch of the folder. Passing tests do not prove that it is right, so read it first.`,
-          send: () => api(inFolder(`projects/${project.id}/merge`), {}) }) }, "Put into my files")),
+          send: async () => {
+            const result = await api(inFolder(`projects/${project.id}/merge`), {});
+            if (result.backups?.length) alert(`Your local changes were saved as: ${result.backups.join(", ")}. The result was put into your files.`);
+          } }) }, "Put into my files")),
       el("small", {}, "With Git: ", el("code", {}, `git merge ${project.ref}`),
         " (unlike the button, this replaces ignored files of the same name without asking)")),
     el("section", {}, el("h2", {}, "What happened"), el("ol", { className: "rows log", tabIndex: 0, dataset: { key: "log" } },
