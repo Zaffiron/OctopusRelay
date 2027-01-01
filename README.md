@@ -216,7 +216,8 @@ git merge refs/relaymind/<uuid>
 ```
 
 **`git merge` replaces files that `.gitignore` lists without asking**, if the result brings files with the same names.
-The "Put into my files" button does not.
+The "Put into my files" button does not. Unrelated uncommitted edits stay in place. If an unstaged edit is in a file
+that the result replaces, the button saves your bytes in a `.local-backup` file beside it and then merges.
 
 `run --simulate-providers` tries all this without AI: it writes the objective to
 `relaymind-simulated.txt`. Try it with a check such as
