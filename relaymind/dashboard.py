@@ -55,6 +55,7 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
+RELOAD_ENV = "OCTOPUS_RELAY_RELOAD"
 
 
 def project_status(app, pid):
@@ -731,61 +732,71 @@ def reopen_phone(server):
             time.sleep(wait)
 
 
-def open_app(settings, *, port, parallel, show=show_page):
+def reload_process(state):
+    """Replace this process with a fresh Python interpreter so updated sources are loaded."""
+    os.environ[RELOAD_ENV] = json.dumps(state)
+    os.execv(sys.executable, [sys.executable, "-m", "relaymind", *sys.argv[1:]])
+
+
+def open_app(settings, *, port, parallel, show=show_page, restart=reload_process):
     """What a double-click does: start the dashboard and open it. One that is already running is replaced.
-    When Python source files change, the app restarts itself and resumes projects that were running."""
-    runs = stop_running(settings)
-    listen_port = port
-    app_key = None
-    first_start = True
-    while True:
-        folders = [folder for folder in settings.folders() if folder.is_dir()]
-        options = {"settings": settings, "parallel": parallel, "key": app_key}
+    When Python source files change, the process replaces itself, resumes running projects and keeps the
+    browser key and port, so the already-open page reloads in place instead of opening another window."""
+    saved = os.environ.pop(RELOAD_ENV, None)
+    first_start = saved is None
+    listen_port, app_key = port, None
+    if saved:
         try:
-            server = Dashboard(folders, settings.routes, port=listen_port, **options)
-        except OSError:  # Another program uses this port.
-            server = Dashboard(folders, settings.routes, port=0, **options)
-        listen_port = server.server_port
-        app_key = server.key
-        settings.started(server.server_port, server.key)
-        server.go_on(runs)
-        if first_start and server.phone.wanted():
-            threading.Thread(target=reopen_phone, args=(server,), daemon=True).start()
+            old = json.loads(saved)
+            runs, listen_port, app_key = old.get("runs", []), int(old["port"]), old["key"]
+        except (ValueError, TypeError, KeyError):
+            first_start, runs = True, stop_running(settings)
+    else:
+        runs = stop_running(settings)
+    folders = [folder for folder in settings.folders() if folder.is_dir()]
+    options = {"settings": settings, "parallel": parallel, "key": app_key}
+    try:
+        server = Dashboard(folders, settings.routes, port=listen_port, **options)
+    except OSError:  # Another program uses this port.
+        server = Dashboard(folders, settings.routes, port=0, **options)
+    settings.started(server.server_port, server.key)
+    server.go_on(runs)
+    if server.phone.wanted():
+        threading.Thread(target=reopen_phone, args=(server,), daemon=True).start()
 
-        def show_and_tell(code, server=server):
-            # One text in one piece, because the other thread prints too.
-            print("The page is open. If you do not see it, open the address above.\n" if show(server.server_port, code)
-                  else "PROBLEM: The browser did not open by itself. Open the address above.\n", end="", flush=True)
+    def show_and_tell(code, server=server):
+        # One text in one piece, because the other thread prints too.
+        print("The page is open. If you do not see it, open the address above.\n" if show(server.server_port, code)
+              else "PROBLEM: The browser did not open by itself. Open the address above.\n", end="", flush=True)
 
-        if first_start:
-            threading.Thread(target=show_and_tell, args=(server.new_code(),), daemon=True).start()
-        first_start = False
-        reloaded = []
+    if first_start:
+        threading.Thread(target=show_and_tell, args=(server.new_code(),), daemon=True).start()
+    reloaded = []
 
-        def watch():
-            seen = source_stamp()
-            while not server.stopping:
-                time.sleep(1)
+    def watch():
+        seen = source_stamp()
+        while not server.stopping:
+            time.sleep(1)
+            try:
+                now = source_stamp()
+            except OSError:
+                continue
+            if now != seen:
+                print("Source files changed. Restarting Octopus Relay...", flush=True)
                 try:
-                    now = source_stamp()
-                except OSError:
-                    continue
-                if now != seen:
-                    print("Source files changed. Restarting Octopus Relay...", flush=True)
-                    try:
-                        stopped = server.stop()
-                        reloaded.append(stopped.get("runs", []) if isinstance(stopped, dict) else [])
-                    except Exception:
-                        reloaded.append([])
-                    server.shutdown()
-                    return
+                    stopped = server.stop()
+                    reloaded.append(stopped.get("runs", []) if isinstance(stopped, dict) else [])
+                except Exception:
+                    reloaded.append([])
+                server.shutdown()
+                return
 
-        threading.Thread(target=watch, daemon=True).start()
-        if "unittest" not in sys.modules:
-            threading.Thread(target=auto_update_loop, args=(server,), daemon=True).start()
-        serve(server, f"Octopus Relay is running at {server.address}\n"
-                      "Keep this window open while you use it. Close it to stop.\nOpening the page in your browser...",
-              reloading=lambda: bool(reloaded))
-        if not reloaded:
-            return
-        runs = reloaded[0]
+    threading.Thread(target=watch, daemon=True).start()
+    if "unittest" not in sys.modules:
+        threading.Thread(target=auto_update_loop, args=(server,), daemon=True).start()
+    serve(server, f"Octopus Relay is running at {server.address}\n"
+                  "Keep this window open while you use it. Close it to stop.\nOpening the page in your browser...",
+          reloading=lambda: bool(reloaded))
+    if not reloaded:
+        return
+    return restart({"runs": reloaded[0], "port": server.server_port, "key": server.key})

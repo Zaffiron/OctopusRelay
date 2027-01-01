@@ -913,8 +913,9 @@ The project configuration runs each affected Python test file with
 
 Changes go in a separate Git worktree and branch, pushed as a pull request; do not commit
 directly to `main`. When a pull request is merged into GitHub `main`, the running app
-fast-forwards a clean `main` checkout and reloads itself. Already open browser tabs reload in place
-instead of opening a new browser window. Keep the main checkout on a clean `main` branch for automatic updates.
+fast-forwards a clean `main` checkout and replaces its Python process to load the new code. Already open
+browser tabs reload in place instead of opening a new browser window. Keep the main checkout on a clean
+`main` branch for automatic updates.
 Environment-dependent tests skip when their prerequisite is absent (Tailscale is
 mocked in phone tests, the folder-window test patches the WSL check, and the
 sandbox suite skips without bubblewrap). Run the applicable tests directly in

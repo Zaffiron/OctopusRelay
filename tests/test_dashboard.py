@@ -6,6 +6,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -18,7 +19,7 @@ from unittest.mock import patch
 from relaymind.account_checks import PROVIDERS
 from relaymind.cloud_config import KEY_NAMES
 from relaymind.controller import controller
-from relaymind.dashboard import Dashboard, ask_running, open_app, provider_list, source_stamp, stop_running
+from relaymind.dashboard import Dashboard, RELOAD_ENV, ask_running, open_app, provider_list, reload_process, source_stamp, stop_running
 from relaymind.folders import _as_shown, browse, open_folder
 from relaymind.providers import PolicyEvidence, ProviderError, Quota
 from relaymind.repository import Repository
@@ -519,7 +520,7 @@ class AppTests(AppCase):
         self.assertEqual(set(source_stamp(directory)), {str(path)})
 
     def test_app_restarts_when_python_sources_change(self):
-        pages, servers, said = [], [], []
+        pages, servers, said, restarts = [], [], [], []
         shown = threading.Semaphore(0)
 
         def show(port, code):
@@ -541,17 +542,58 @@ class AppTests(AppCase):
                 patch("relaymind.dashboard.Dashboard.serve_forever", autospec=True, side_effect=serve_forever), \
                 patch("builtins.print", side_effect=lambda text, **_: said.append(str(text))):
             thread = threading.Thread(target=open_app, args=(self.settings,),
-                                      kwargs={"port": 0, "parallel": 1, "show": show}, daemon=True)
+                                      kwargs={"port": 0, "parallel": 1, "show": show, "restart": restarts.append},
+                                      daemon=True)
             thread.start()
             self.assertTrue(shown.acquire(timeout=10))
-            self.until(lambda: len(servers) == 2)
-            servers[-1].shutdown()
+            self.until(lambda: len(restarts) == 1)
             thread.join(10)
         self.assertFalse(thread.is_alive())
         self.assertTrue(any("Source files changed" in text for text in said))
         self.assertEqual(len(pages), 1)
-        self.assertEqual(servers[0].key, servers[1].key)
-        self.assertNotEqual(servers[0].instance, servers[1].instance)
+        self.assertEqual(len(servers), 1)
+        self.assertEqual(restarts[0]["key"], servers[0].key)
+        self.assertEqual(restarts[0]["port"], servers[0].server_port)
+        self.assertEqual(restarts[0]["runs"], [])
+
+    def test_reloaded_app_keeps_key_and_does_not_open_another_window(self):
+        pages, servers, restarts = [], [], []
+        calls = {"count": 0}
+        def stamp():
+            calls["count"] += 1
+            return {"a": 1} if calls["count"] == 1 else {"a": 2}
+
+        original = Dashboard.serve_forever
+        def serve_forever(server, poll_interval=.5):
+            servers.append(server)
+            return original(server, .02)
+
+        def show(port, code):
+            pages.append((port, code))
+            return True
+
+        saved = json.dumps({"runs": [], "port": 0, "key": "saved-key"})
+        with patch.dict(os.environ, {RELOAD_ENV: saved}), \
+                patch("relaymind.dashboard.source_stamp", side_effect=stamp), \
+                patch("relaymind.dashboard.Dashboard.serve_forever", autospec=True, side_effect=serve_forever), \
+                patch("builtins.print"):
+            thread = threading.Thread(target=open_app, args=(self.settings,),
+                                      kwargs={"port": 0, "parallel": 1, "show": show, "restart": restarts.append},
+                                      daemon=True)
+            thread.start()
+            self.until(lambda: len(restarts) == 1)
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(pages, [])
+        self.assertEqual(servers[0].key, "saved-key")
+        self.assertEqual(restarts[0]["key"], "saved-key")
+        self.assertNotIn(RELOAD_ENV, os.environ)
+
+    def test_reload_process_replaces_python_interpreter(self):
+        with patch("relaymind.dashboard.os.execv") as execv, patch.dict(os.environ, {}, clear=False):
+            reload_process({"runs": [], "port": 8765, "key": "k"})
+            self.assertEqual(json.loads(os.environ[RELOAD_ENV]), {"runs": [], "port": 8765, "key": "k"})
+        execv.assert_called_once_with(sys.executable, [sys.executable, "-m", "relaymind", *sys.argv[1:]])
 
     def test_an_earlier_version_is_waited_for(self):
         server, said = self.begin(), []
