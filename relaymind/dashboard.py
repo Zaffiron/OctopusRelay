@@ -38,6 +38,7 @@ EVENTS_SHOWN = 100
 UPDATE_FIRST_SECONDS = 10
 UPDATE_EVERY_SECONDS = 60
 STOP_SECONDS = 15
+WINDOW_SEEN_SECONDS = 10  # The page asks every two seconds, so a recent answer means a window is open.
 PROBE_SECONDS = 10  # How long an answer about a model server counts. The page asks every two seconds.
 LOADING_SECONDS = 180  # A model needs this long at most until its server answers.
 WAKE_POLL_SECONDS = 2
@@ -55,6 +56,7 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
+RELOAD_ENV = "OCTOPUS_RELAY_RELOAD"
 
 
 def project_status(app, pid):
@@ -204,7 +206,7 @@ class Runs:
 class Dashboard(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, folders, load_routes, *, settings=None, port=0, parallel=2):
+    def __init__(self, folders, load_routes, *, settings=None, port=0, parallel=2, key=None):
         """Without settings, the folders and AI services are fixed."""
         super().__init__(("127.0.0.1", port), Handler)
         self.folders, self.settings, self.parallel = list(folders), settings, parallel
@@ -216,7 +218,9 @@ class Dashboard(ThreadingHTTPServer):
         self.probes = {}  # Port of a model server: (whether it answered, when it was asked).
         self.coder_started = None
         self.runs = {}
-        self.key = secrets.token_urlsafe(24)
+        self.key = key or secrets.token_urlsafe(24)
+        self.instance = secrets.token_hex(8)
+        self.seen = 0.0
         self.codes = set()
         self.stopping = False
 
@@ -247,7 +251,7 @@ class Dashboard(ThreadingHTTPServer):
         return self.folders[number]
 
     def stop(self):
-        """End after this answer. Return the runs that are under way, but not those that the person paused."""
+        """End after this answer. Return the runs under way and whether a browser window is open."""
         with self.changing:
             running = [(number, pid) for number, runs in self.runs.items() for pid in runs.busy()]
         found = []
@@ -256,7 +260,7 @@ class Dashboard(ThreadingHTTPServer):
                 if not app.project(pid)["paused"]:
                     found.append([str(self.folder(number)), pid])
         self.stopping = True
-        return {"runs": found}
+        return {"runs": found, "window": time.monotonic() - self.seen < WINDOW_SEEN_SECONDS}
 
     def go_on(self, runs):
         """Start what ran before a restart."""
@@ -353,8 +357,10 @@ class Dashboard(ThreadingHTTPServer):
             return {"folders": [{"name": folder.name, "path": str(folder)} for folder in self.folders],
                     "editable": self.settings is not None, "sandbox": shutil.which("bwrap") is not None,
                     "system": sys.platform, "folder_window": has_folder_window(),
-                    "provider_metadata": public_metadata(),
+                    "provider_metadata": public_metadata(), "instance": self.instance,
                     "coder": self.coder() if self.settings else None}
+        if (method, path) == ("GET", "/api/instance"):
+            return {"instance": self.instance}
         if (method, path) == ("POST", "/api/code"):
             return {"code": self.new_code()}
         if not self.settings:
@@ -576,6 +582,8 @@ class Handler(BaseHTTPRequestHandler):
             if entering:
                 found = phone.approve(body.get("code"), body.get("name")) if away else self.server.enter(body.get("code"))
             else:
+                if not away and method == "GET" and url.path in ("/api/state", "/api/instance"):
+                    self.server.seen = time.monotonic()
                 found = self.server.answer(method, url.path, parse_qs(url.query), body)
                 if away and url.path == "/api/state":
                     found = {**found, "away": True, "folder_window": False}
@@ -696,10 +704,10 @@ def ask_running(settings, path):
         return None
 
 
-def stop_running(settings, *, patience=STOP_SECONDS):
+def stop_running(settings, *, patience=STOP_SECONDS, details=False):
     """Stop a dashboard that is already open. Return its runs as [folder, project], to go on with them."""
     if not ask_running(settings, "code"):
-        return []
+        return ([], {}) if details else []
     print("Octopus Relay is already running. Restarting it...", flush=True)
     stopped = ask_running(settings, "stop")
     deadline = time.monotonic() + (patience if stopped else 0)  # Earlier versions cannot be stopped from here.
@@ -709,7 +717,8 @@ def stop_running(settings, *, patience=STOP_SECONDS):
             print("Please close its window. This one goes on by itself then.", flush=True)
             told = True
         time.sleep(.2)
-    return stopped["runs"] if stopped else []
+    runs = stopped["runs"] if stopped else []
+    return (runs, stopped or {}) if details else runs
 
 
 def reopen_phone(server):
@@ -728,56 +737,78 @@ def reopen_phone(server):
             time.sleep(wait)
 
 
-def open_app(settings, *, port, parallel, show=show_page):
+def reload_process(state):
+    """Replace this process with a fresh Python interpreter so updated sources are loaded."""
+    os.environ[RELOAD_ENV] = json.dumps(state)
+    os.execv(sys.executable, [sys.executable, "-m", "relaymind", *sys.argv[1:]])
+
+
+def open_app(settings, *, port, parallel, show=show_page, restart=reload_process):
     """What a double-click does: start the dashboard and open it. One that is already running is replaced.
-    When Python source files change, the app restarts itself and resumes projects that were running."""
-    runs = stop_running(settings)
-    listen_port = port
-    while True:
-        folders = [folder for folder in settings.folders() if folder.is_dir()]
-        options = {"settings": settings, "parallel": parallel}
+    When Python source files change, the process replaces itself, resumes running projects and keeps the
+    browser key and port, so the already-open page reloads in place instead of opening another window."""
+    saved = os.environ.pop(RELOAD_ENV, None)
+    listen_port, app_key = port, None
+    if saved:
         try:
-            server = Dashboard(folders, settings.routes, port=listen_port, **options)
-        except OSError:  # Another program uses this port.
-            server = Dashboard(folders, settings.routes, port=0, **options)
-        listen_port = server.server_port
-        settings.started(server.server_port, server.key)
-        server.go_on(runs)
-        if server.phone.wanted():
-            threading.Thread(target=reopen_phone, args=(server,), daemon=True).start()
+            old = json.loads(saved)
+            runs, listen_port, app_key = old.get("runs", []), int(old["port"]), old["key"]
+            first_start = not old.get("window", False)
+        except (ValueError, TypeError, KeyError):
+            first_start, runs = True, stop_running(settings)
+    else:
+        previous = settings.running() or {}
+        runs, stopped = stop_running(settings, details=True)
+        reuse = bool(stopped.get("window") and previous.get("key") and previous.get("port"))
+        first_start = not reuse
+        if reuse:
+            app_key, listen_port = previous["key"], int(previous["port"])
+    folders = [folder for folder in settings.folders() if folder.is_dir()]
+    options = {"settings": settings, "parallel": parallel, "key": app_key}
+    try:
+        server = Dashboard(folders, settings.routes, port=listen_port, **options)
+    except OSError:  # Another program uses this port.
+        server = Dashboard(folders, settings.routes, port=0, **options)
+    settings.started(server.server_port, server.key)
+    server.go_on(runs)
+    if server.phone.wanted():
+        threading.Thread(target=reopen_phone, args=(server,), daemon=True).start()
 
-        def show_and_tell(code, server=server):
-            # One text in one piece, because the other thread prints too.
-            print("The page is open. If you do not see it, open the address above.\n" if show(server.server_port, code)
-                  else "PROBLEM: The browser did not open by itself. Open the address above.\n", end="", flush=True)
+    def show_and_tell(code, server=server):
+        # One text in one piece, because the other thread prints too.
+        print("The page is open. If you do not see it, open the address above.\n" if show(server.server_port, code)
+              else "PROBLEM: The browser did not open by itself. Open the address above.\n", end="", flush=True)
 
+    if first_start:
         threading.Thread(target=show_and_tell, args=(server.new_code(),), daemon=True).start()
-        reloaded = []
+    reloaded = []
 
-        def watch():
-            seen = source_stamp()
-            while not server.stopping:
-                time.sleep(1)
+    def watch():
+        seen = source_stamp()
+        while not server.stopping:
+            time.sleep(1)
+            try:
+                now = source_stamp()
+            except OSError:
+                continue
+            if now != seen:
+                print("Source files changed. Restarting Octopus Relay...", flush=True)
                 try:
-                    now = source_stamp()
-                except OSError:
-                    continue
-                if now != seen:
-                    print("Source files changed. Restarting Octopus Relay...", flush=True)
-                    try:
-                        stopped = server.stop()
-                        reloaded.append(stopped.get("runs", []) if isinstance(stopped, dict) else [])
-                    except Exception:
-                        reloaded.append([])
-                    server.shutdown()
-                    return
+                    stopped = server.stop()
+                    reloaded.append(stopped if isinstance(stopped, dict) else {})
+                except Exception:
+                    reloaded.append({})
+                server.shutdown()
+                return
 
-        threading.Thread(target=watch, daemon=True).start()
-        if "unittest" not in sys.modules:
-            threading.Thread(target=auto_update_loop, args=(server,), daemon=True).start()
-        serve(server, f"Octopus Relay is running at {server.address}\n"
-                      "Keep this window open while you use it. Close it to stop.\nOpening the page in your browser...",
-              reloading=lambda: bool(reloaded))
-        if not reloaded:
-            return
-        runs = reloaded[0]
+    threading.Thread(target=watch, daemon=True).start()
+    if "unittest" not in sys.modules:
+        threading.Thread(target=auto_update_loop, args=(server,), daemon=True).start()
+    serve(server, f"Octopus Relay is running at {server.address}\n"
+                  "Keep this window open while you use it. Close it to stop.\nOpening the page in your browser...",
+          reloading=lambda: bool(reloaded))
+    if not reloaded:
+        return
+    stopped = reloaded[0]
+    return restart({"runs": stopped.get("runs", []), "port": server.server_port, "key": server.key,
+                    "window": bool(stopped.get("window"))})
