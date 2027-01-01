@@ -606,12 +606,21 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def serve(server, message):
+def source_stamp(root=None):
+    """Modified time and size of the Python sources, so a running app can reload after an update."""
+    root = Path(__file__).parent if root is None else Path(root)
+    return {str(path): (stat.st_mtime_ns, stat.st_size)
+            for path in root.rglob("*.py") if "__pycache__" not in path.parts
+            for stat in (path.stat(),)}
+
+
+def serve(server, message, *, reloading=None):
     with server:
         print(message, flush=True)
         try:
             server.serve_forever()
-            print("Octopus Relay was started again in another window. This one is done.")
+            if not (reloading and reloading()):
+                print("Octopus Relay was started again in another window. This one is done.")
         except KeyboardInterrupt:
             print("Stopped. Unfinished tasks continue with the next run.", file=sys.stderr)
 
@@ -675,24 +684,53 @@ def reopen_phone(server):
 
 
 def open_app(settings, *, port, parallel, show=show_page):
-    """What a double-click does: start the dashboard and open it. One that is already running is replaced."""
+    """What a double-click does: start the dashboard and open it. One that is already running is replaced.
+    When Python source files change, the app restarts itself and resumes projects that were running."""
     runs = stop_running(settings)
-    folders = [folder for folder in settings.folders() if folder.is_dir()]
-    options = {"settings": settings, "parallel": parallel}
-    try:
-        server = Dashboard(folders, settings.routes, port=port, **options)
-    except OSError:  # Another program uses this port.
-        server = Dashboard(folders, settings.routes, port=0, **options)
-    settings.started(server.server_port, server.key)
-    server.go_on(runs)
-    if server.phone.wanted():
-        threading.Thread(target=reopen_phone, args=(server,), daemon=True).start()
+    listen_port = port
+    while True:
+        folders = [folder for folder in settings.folders() if folder.is_dir()]
+        options = {"settings": settings, "parallel": parallel}
+        try:
+            server = Dashboard(folders, settings.routes, port=listen_port, **options)
+        except OSError:  # Another program uses this port.
+            server = Dashboard(folders, settings.routes, port=0, **options)
+        listen_port = server.server_port
+        settings.started(server.server_port, server.key)
+        server.go_on(runs)
+        if server.phone.wanted():
+            threading.Thread(target=reopen_phone, args=(server,), daemon=True).start()
 
-    def show_and_tell(code):
-        # One text in one piece, because the other thread prints too.
-        print("The page is open. If you do not see it, open the address above.\n" if show(server.server_port, code)
-              else "PROBLEM: The browser did not open by itself. Open the address above.\n", end="", flush=True)
+        def show_and_tell(code, server=server):
+            # One text in one piece, because the other thread prints too.
+            print("The page is open. If you do not see it, open the address above.\n" if show(server.server_port, code)
+                  else "PROBLEM: The browser did not open by itself. Open the address above.\n", end="", flush=True)
 
-    threading.Thread(target=show_and_tell, args=(server.new_code(),), daemon=True).start()
-    serve(server, f"Octopus Relay is running at {server.address}\n"
-                  "Keep this window open while you use it. Close it to stop.\nOpening the page in your browser...")
+        threading.Thread(target=show_and_tell, args=(server.new_code(),), daemon=True).start()
+        reloaded = []
+
+        def watch():
+            seen = source_stamp()
+            while not server.stopping:
+                time.sleep(1)
+                try:
+                    now = source_stamp()
+                except OSError:
+                    continue
+                if now != seen:
+                    print("Source files changed. Restarting Octopus Relay...", flush=True)
+                    try:
+                        stopped = server.stop()
+                        reloaded.append(stopped.get("runs", []) if isinstance(stopped, dict) else [])
+                    except Exception:
+                        reloaded.append([])
+                    server.shutdown()
+                    return
+
+        threading.Thread(target=watch, daemon=True).start()
+        serve(server, f"Octopus Relay is running at {server.address}\n"
+                      "Keep this window open while you use it. Close it to stop.\nOpening the page in your browser...",
+              reloading=lambda: bool(reloaded))
+        if not reloaded:
+            return
+        runs = reloaded[0]

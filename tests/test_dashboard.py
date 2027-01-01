@@ -18,7 +18,7 @@ from unittest.mock import patch
 from relaymind.account_checks import PROVIDERS
 from relaymind.cloud_config import KEY_NAMES
 from relaymind.controller import controller
-from relaymind.dashboard import Dashboard, ask_running, open_app, provider_list, stop_running
+from relaymind.dashboard import Dashboard, ask_running, open_app, provider_list, source_stamp, stop_running
 from relaymind.folders import _as_shown, browse, open_folder
 from relaymind.providers import PolicyEvidence, ProviderError, Quota
 from relaymind.repository import Repository
@@ -461,6 +461,51 @@ class AppTests(AppCase):
         for path in ("code", "stop"):
             self.ask("POST", f"/api/{path}", {}, Authorization="", status=401)
         self.assertEqual([folder["path"] for folder in self.ask("GET", "/api/state")["folders"]], [self.repo])
+
+    def test_source_stamp_detects_python_changes(self):
+        directory = self.home / "sources"
+        directory.mkdir()
+        path = directory / "one.py"
+        path.write_text("x = 1\n")
+        first = source_stamp(directory)
+        path.write_text("x = 2\n")
+        self.assertNotEqual(source_stamp(directory), first)
+        (directory / "__pycache__").mkdir()
+        (directory / "__pycache__" / "one.py").write_text("ignored")
+        self.assertEqual(set(source_stamp(directory)), {str(path)})
+
+    def test_app_restarts_when_python_sources_change(self):
+        pages, servers, said = [], [], []
+        shown = threading.Semaphore(0)
+
+        def show(port, code):
+            pages.append((port, code))
+            shown.release()
+            return True
+
+        calls = {"count": 0}
+        def stamp():
+            calls["count"] += 1
+            return {"a": 1} if calls["count"] == 1 else {"a": 2}
+
+        original = Dashboard.serve_forever
+        def serve_forever(server, poll_interval=.5):
+            servers.append(server)
+            return original(server, .02)
+
+        with patch("relaymind.dashboard.source_stamp", side_effect=stamp), \
+                patch("relaymind.dashboard.Dashboard.serve_forever", autospec=True, side_effect=serve_forever), \
+                patch("builtins.print", side_effect=lambda text, **_: said.append(str(text))):
+            thread = threading.Thread(target=open_app, args=(self.settings,),
+                                      kwargs={"port": 0, "parallel": 1, "show": show}, daemon=True)
+            thread.start()
+            self.assertTrue(shown.acquire(timeout=10))
+            self.until(lambda: len(servers) == 2 and len(pages) == 2)
+            servers[-1].shutdown()
+            thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(any("Source files changed" in text for text in said))
+        self.assertEqual(pages[0][0], pages[1][0])
 
     def test_an_earlier_version_is_waited_for(self):
         server, said = self.begin(), []
