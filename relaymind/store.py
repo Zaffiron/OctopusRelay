@@ -105,8 +105,14 @@ CREATE TABLE handoffs(task INTEGER PRIMARY KEY REFERENCES tasks, base TEXT NOT N
 PRAGMA user_version=8;
 """
 
+MIGRATION_9 = """
+ALTER TABLE attempts ADD COLUMN kind TEXT;
+CREATE INDEX attempts_kind ON attempts(provider, kind);
+PRAGMA user_version=9;
+"""
 
-VERSION = 8
+
+VERSION = 9
 
 
 class StaleTask(ValueError):
@@ -144,6 +150,10 @@ def connect(path):
         version = 7
     if version == 7:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_8 + "COMMIT;")
+        version = 8
+    if version == 8:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_9 + "COMMIT;")
+        version = 9
     elif version != VERSION:
         raise ValueError("Unsupported database version")
     return db

@@ -225,7 +225,7 @@ def as_wish(found):
 
 def _stored(db, pid, status):
     return db.execute("""SELECT provider, body, acceptance FROM attempts JOIN provider_drafts ON provider_drafts.attempt=attempts.id
-                         JOIN tasks ON tasks.id=task WHERE project=? AND kind='goal' AND status=?
+                         JOIN tasks ON tasks.id=task WHERE project=? AND tasks.kind='goal' AND attempts.status=?
                          ORDER BY attempts.id DESC LIMIT 1""", (pid, status)).fetchone()
 
 
@@ -486,7 +486,8 @@ def compare(app, project, coding):
     task = _open(app, project, head)
     # Who wrote accepted work is asked only if nobody else can.
     authors = {row[0] for row in app.db.execute(
-        "SELECT provider FROM attempts JOIN tasks ON tasks.id=task WHERE project=? AND kind='work' AND status='COMMITTED'", (pid,))}
+        "SELECT provider FROM attempts JOIN tasks ON tasks.id=task WHERE project=? AND tasks.kind='work' "
+        "AND attempts.status='COMMITTED'", (pid,))}
     try:
         if not expected(app.db, pid) and not _list(app, project, task, "QUEUED"):
             return
