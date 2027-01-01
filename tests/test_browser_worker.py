@@ -260,13 +260,17 @@ class BrowserWorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory) / "profile"
             options = {"executable_path": "/browser/brave"}
-            result = SimpleNamespace(returncode=0)
+            process = SimpleNamespace(wait=lambda: 0)
             with patch("relaymind.browser_worker.browser_options", return_value=("brave", "chromium", options)), \
                     patch("relaymind.browser_worker.profile_path", return_value=profile), \
-                    patch("relaymind.browser_worker.subprocess.run", return_value=result) as run:
+                    patch("relaymind.browser_worker.subprocess.Popen", return_value=process) as start:
                 self.assertEqual(browser_worker.run({"config": config(), "login": True}), {"ok": True})
-            self.assertEqual(run.call_args.args[0], ["/browser/brave", f"--user-data-dir={profile}",
-                                                     "--no-first-run", config()["url"]])
+            self.assertEqual(start.call_args.args[0], ["/browser/brave", f"--user-data-dir={profile}",
+                                                      "--no-first-run", config()["url"]])
+            self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(start.call_args.kwargs["stdout"], subprocess.DEVNULL)
+            self.assertEqual(start.call_args.kwargs["stderr"], subprocess.DEVNULL)
+            self.assertEqual(start.call_args.kwargs["cwd"], str(Path("/browser/brave").parent))
 
     def test_complete_response_not_early_pause(self):
         page = Page()

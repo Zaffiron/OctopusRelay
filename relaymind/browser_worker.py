@@ -236,8 +236,12 @@ def run(job):
         # login page; the normal browser uses the same isolated persistent profile.
         with profile_lock(profile):
             try:
-                subprocess.run([options["executable_path"], f"--user-data-dir={profile}", "--no-first-run",
-                                config["url"]], check=False)
+                process = subprocess.Popen(
+                    [options["executable_path"], f"--user-data-dir={profile}", "--no-first-run", config["url"]],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    cwd=str(Path(options["executable_path"]).parent),
+                )
+                process.wait()
             except OSError:
                 raise Refused(403) from None
         return {"ok": True}
