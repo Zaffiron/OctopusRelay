@@ -523,10 +523,10 @@ function accountChecksSection(checks) {
         el("p", { className: "quiet" }, `Sources: ${provider.sources.join(", ")} (reviewed ${provider.reviewed})`)))));
 }
 
-const providerPage = ({ providers, comparison, record, account_checks }) => providers.length ? [coderOffer(providers), addButton(),
+const providerPage = ({ providers, comparison, record, outcomes, account_checks }) => providers.length ? [coderOffer(providers), addButton(),
   el("p", { className: "wide quiet" }, "Quotas are the limits in your configuration, minus what this repository used. "
     + "Use elsewhere is not counted."), byTier(providers), comparePage(providers, comparison, record),
-  accountChecksSection(account_checks),
+  historyPage(providers, outcomes), accountChecksSection(account_checks),
 ] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), coderOffer(providers), addButton(), accountChecksSection(account_checks)];
 
 const RESULTS = { right_verdict: "judged correctly", missed_fault: "missed the fault", false_alarm: "saw a fault where there is none",
@@ -581,6 +581,48 @@ function comparePage(providers, comparison, record) {
     el("div", { className: "buttons" }, running ? button("Pause", again("pause"), "compare-pause", true)
       : [comparison && !finished && button("Continue", again("run"), "compare-run"),
         button(comparison ? "Compare again" : "Compare the models", begin, "compare", comparison && !finished)]));
+}
+
+const SKILL_NAMES = {
+  code: "Writes code", review: "Reviews changes", plan: "Plans tasks", list: "Reads the goal",
+  try: "Plans how to try it", goal: "Checks the result", work: "Writes text",
+};
+const FAILURE_NAMES = {
+  invalid_change: "unusable answer", check_failed: "failed the check", review_rejected: "rejected by review",
+  timeout: "check timed out", memory: "check used too much memory", invalid_review: "unreadable review",
+  invalid_proposal: "unreadable plan", invalid_decision: "unreadable decision", invalid_check: "unreadable answer",
+  rate_limited: "rate limited", transient_failure: "did not answer", request_rejected: "request rejected",
+  access_denied: "access denied", billing_required: "billing required", route_safety_violation: "route safety",
+  interrupted: "interrupted",
+};
+const failureName = key => FAILURE_NAMES[key] ?? key.replaceAll("_", " ");
+const failureList = counts => Object.entries(counts ?? {}).map(([key, number]) => `${number}× ${failureName(key)}`).join(", ");
+
+/** What the kept attempt history says about each AI, with sample sizes and a confidence interval. */
+function historyPage(providers, outcomes) {
+  const routes = outcomes?.routes ?? {}, min = outcomes?.min_samples ?? 20, rows = [];
+  for (const [route, skills] of Object.entries(routes)) {
+    for (const skill of Object.keys(SKILL_NAMES).filter(name => skills[name])) {
+      const stat = skills[skill];
+      const result = !stat.decided ? "No judged answers yet"
+        : stat.enough ? `${Math.round(stat.success_rate * 100)}% (${Math.round(stat.low * 100)}–${Math.round(stat.high * 100)}% likely)`
+        : `${stat.successes} of ${stat.decided} worked; ${min - stat.decided} more needed`;
+      const wrong = failureList(stat.failures_by_reason), silent = failureList(stat.not_answered_by_reason);
+      const log = [wrong && `Wrong: ${wrong}`, silent && `No answer: ${silent}`].filter(Boolean).join("; ") || "None";
+      rows.push(el("tr", {},
+        el("th", { scope: "row" }, service(route)),
+        el("td", { dataset: { name: "What" } }, SKILL_NAMES[skill]),
+        el("td", { dataset: { name: "Result" } }, result),
+        el("td", { dataset: { name: "Failure log" } }, log)));
+    }
+  }
+  return el("section", { className: "wide compare" }, el("h2", {}, "What each AI has done here"),
+    el("p", { className: "quiet" }, "Every attempt in this folder is kept, including failures. A success rate is shown "
+      + `after ${min} judged answers; the range is a ${outcomes?.confidence ?? 95}% confidence interval. Rate limits and `
+      + "other failures to answer are kept separately and do not count as wrong answers."),
+    rows.length ? el("table", {},
+      el("thead", {}, el("tr", {}, ["Model", "What", "Result", "Failure log"].map(text => el("th", { scope: "col" }, text)))),
+      el("tbody", {}, rows)) : el("p", { className: "quiet" }, "No AI task has been tried yet."));
 }
 
 async function act(button, path, body = {}) {

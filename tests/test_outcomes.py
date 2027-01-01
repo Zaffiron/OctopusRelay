@@ -1,0 +1,149 @@
+import json
+import sqlite3
+import unittest
+from pathlib import Path
+
+from relaymind import outcomes
+from relaymind.store import (MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8,
+                             SCHEMA, VERSION, connect)
+from tests.test_coding import RepositoryCase
+from tests.test_routing import ScriptedAdapter
+
+
+class OutcomeTests(RepositoryCase):
+    def setUp(self):
+        super().setUp()
+        self._projects = 0
+
+    def project(self, app, *, coding=True, policy="zero-cost"):
+        self._projects += 1
+        return app.db.execute(
+            "INSERT INTO projects(goal,base,ref,policy,coding) VALUES('goal','base',?,?,?)",
+            (f"refs/relaymind/test-{self._projects}", policy,
+             json.dumps({"check": ["true"]}) if coding else None)).lastrowid
+
+    def task(self, app, pid, kind="work"):
+        return app.db.execute("INSERT INTO tasks(project,objective,acceptance,kind) VALUES(?,?,?,?)",
+                              (pid, "task", "", kind)).lastrowid
+
+    def attempt(self, app, tid, provider, status, *, kind=None, check=None):
+        fence = app.db.execute("SELECT coalesce(max(fence), 0) + 1 FROM attempts WHERE task=?", (tid,)).fetchone()[0]
+        aid = app.db.execute("INSERT INTO attempts(task,fence,provider,kind,status) VALUES(?,?,?,?,?)",
+                             (tid, fence, provider, kind, status)).lastrowid
+        if check is not None:
+            app.db.execute("INSERT INTO checks(attempt,status,output) VALUES(?,?,?)", (aid, check, b""))
+        return aid
+
+    def test_counts_keep_failure_reasons_and_wait_for_enough_samples(self):
+        with self.app() as app:
+            pid = self.project(app)
+            tid = self.task(app, pid)
+            for _ in range(19):
+                self.attempt(app, tid, "one/local/echo", "COMMITTED", kind="code")
+            result = outcomes.summary(app)
+            code = result["routes"]["one/local/echo"]["code"]
+            self.assertEqual((code["decided"], code["successes"], code["failures"], code["enough"]),
+                             (19, 19, 0, False))
+            self.assertIsNone(code["failures_by_reason"].get("timeout"))
+
+            self.attempt(app, tid, "one/local/echo", "CHECK_FAILED", kind="code", check="timeout")
+            result = outcomes.summary(app)
+            code = result["routes"]["one/local/echo"]["code"]
+        self.assertEqual((code["decided"], code["successes"], code["failures"], code["enough"]),
+                         (20, 19, 1, True))
+        self.assertEqual(code["failures_by_reason"], {"timeout": 1})
+        self.assertAlmostEqual(code["success_rate"], 0.95, places=4)
+        self.assertLess(code["low"], code["success_rate"])
+        self.assertGreater(code["high"], code["success_rate"])
+        low, high = outcomes.wilson(19, 20)
+        self.assertEqual((code["low"], code["high"]), (round(low, 4), round(high, 4)))
+        self.assertEqual(result["min_samples"], 20)
+        self.assertEqual(result["confidence"], 95.0)
+
+    def test_unavailable_service_is_kept_but_is_not_a_wrong_answer(self):
+        with self.app() as app:
+            pid = self.project(app)
+            tid = self.task(app, pid)
+            self.attempt(app, tid, "one/local/echo", "COMMITTED", kind="code")
+            self.attempt(app, tid, "one/local/echo", "RATE_LIMITED", kind="code")
+            self.attempt(app, tid, "one/local/echo", "TRANSIENT_FAILURE", kind="code")
+            self.attempt(app, tid, "one/local/echo", "INTERRUPTED", kind="code")
+            stat = outcomes.summary(app)["routes"]["one/local/echo"]["code"]
+        self.assertEqual((stat["decided"], stat["successes"], stat["failures"], stat["not_answered"]),
+                         (1, 1, 0, 3))
+        self.assertEqual(stat["failures_by_reason"], {})
+        self.assertEqual(stat["not_answered_by_reason"],
+                         {"rate_limited": 1, "transient_failure": 1, "interrupted": 1})
+        self.assertEqual(stat["attempts"], 4)
+        self.assertFalse(stat["enough"])
+
+    def test_skills_legacy_rows_and_ignored_records(self):
+        with self.app() as app:
+            coding = self.project(app)
+            work = self.task(app, coding)
+            self.attempt(app, work, "one/local/echo", "INVALID_CHANGE", kind="code", check="find_not_found")
+            self.attempt(app, work, "one/local/echo", "REVIEWED", kind="review")
+            self.attempt(app, work, "one/local/echo", "INVALID_REVIEW", kind="review")
+            self.attempt(app, work, "one/local/echo", "CHECKED", kind="code")  # Still waiting for review.
+            self.attempt(app, work, "one/local/echo", "CONFLICT", kind="code")  # Not the worker's fault.
+            # Rows made before attempts.kind existed use their task kind or final status.
+            self.attempt(app, work, "one/local/echo", "CHECK_FAILED")
+            plan = self.task(app, coding, "plan")
+            self.attempt(app, plan, "one/local/echo", "INVALID_PROPOSAL")
+            goal = self.task(app, coding, "goal")
+            self.attempt(app, goal, "one/local/echo", "JUDGED")
+            # Other providers and kinds of projects are excluded from real-task statistics.
+            self.attempt(app, work, "manual/chat/mine", "INVALID_CHANGE", kind="code")
+            self.attempt(app, work, "mock", "COMMITTED", kind="code")
+            benchmark = self.project(app, policy="benchmark")
+            exercise = self.task(app, benchmark, "exercise")
+            self.attempt(app, exercise, "one/local/echo", "UNSOLVED", kind="code")
+            self.attempt(app, work, "one/local/echo", "FUTURE_FAILURE", kind="code")
+            result = outcomes.summary(app)
+        skills = result["routes"]["one/local/echo"]
+        self.assertEqual(set(skills), {"code", "review", "plan", "goal"})
+        self.assertEqual(skills["code"]["successes"], 0)
+        self.assertEqual(skills["code"]["failures"], 3)
+        self.assertEqual(skills["code"]["failures_by_reason"],
+                         {"find_not_found": 1, "check_failed": 1, "future_failure": 1})
+        self.assertEqual((skills["review"]["successes"], skills["review"]["failures"],
+                          skills["review"]["failures_by_reason"]), (1, 1, {"invalid_review": 1}))
+        self.assertEqual((skills["plan"]["successes"], skills["plan"]["failures"]), (0, 1))
+        self.assertEqual((skills["goal"]["successes"], skills["goal"]["failures"]), (1, 0))
+        self.assertNotIn("manual/chat/mine", result["routes"])
+        self.assertNotIn("mock", result["routes"])
+
+    def test_wilson_interval_bounds(self):
+        self.assertIsNone(outcomes.wilson(0, 0))
+        self.assertEqual(outcomes.wilson(0, 10)[0], 0.0)
+        self.assertGreater(outcomes.wilson(0, 10)[1], 0.0)
+        self.assertAlmostEqual(outcomes.wilson(10, 10)[1], 1.0)
+        low, high = outcomes.wilson(5, 10)
+        self.assertLess(low, 0.5)
+        self.assertGreater(high, 0.5)
+
+    def test_controller_records_the_request_kind(self):
+        route = self.route("one", ScriptedAdapter())
+        with self.app(route) as app:
+            pid = app.plan("demo", ["first"], policy="zero-cost")
+            app.run(pid)
+            row = app.db.execute("SELECT provider,kind,status FROM attempts").fetchone()
+            stat = outcomes.summary(app)["routes"]["one/local/echo"]["work"]
+        self.assertEqual(tuple(row), ("one/local/echo", "work", "COMMITTED"))
+        self.assertEqual((stat["successes"], stat["decided"], stat["enough"]), (1, 1, False))
+
+    def test_version_8_database_is_upgraded_with_attempt_kinds(self):
+        path = Path(self.repo, "old.db")
+        db = sqlite3.connect(path)
+        db.executescript(SCHEMA + MIGRATION_2 + MIGRATION_3 + MIGRATION_4 + MIGRATION_5 + MIGRATION_6 + MIGRATION_7
+                         + MIGRATION_8 + "INSERT INTO projects(goal,base,ref) VALUES('old','x','y');")
+        db.close()
+        db = connect(path)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], VERSION)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(attempts)")}
+        self.assertIn("kind", columns)
+        db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

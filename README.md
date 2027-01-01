@@ -301,6 +301,19 @@ choose Change, then More settings, and set "Form of its answers" to "Only asked 
 On 2026-12-30 with Google's free plan and the same exercises: `gemini-helium` and `gemini-4-hydrogen` solved 6 of 6 code exercises,
 and `gemini-3.5-flash-lite` 5 of 6. All three gave the right verdict in all 6 reviews.
 
+### What each AI has done here
+
+Under "What each AI has done here" the page groups every kept attempt in this folder by AI service and kind of
+task: writing code, reviewing, planning tasks, reading the goal, planning a try-out, checking the result and
+writing text. Failed answers stay on record by reason: a failed check, rejected review, unusable answer, timeout,
+and so on. Rate limits, outages, denied access and interruptions are kept too, but shown separately as "No
+answer" because they do not show that a model is worse at the task.
+
+A success rate and a 95% confidence range appear only after 20 judged answers for that service and kind. Before
+that the page shows how many answers worked and how many more are needed. The controlled comparison exercises
+are left out of this history. Records live in each repository's database and accumulate across projects and
+restarts. Nothing is routed differently by these statistics yet; set priorities by hand.
+
 ### Several tasks at the same time
 
 `run` and `resume` work on up to two independent tasks at a time. `--parallel N` sets another

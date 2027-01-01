@@ -828,6 +828,11 @@ class ProviderTests(DashboardCase):
         self.assertEqual({method["key"]: method["count"] for method in checks["stats"]["methods"]}["phone"], 3)
         self.assertEqual(len(checks["providers"]), len(PROVIDERS))
         found = {route["provider"]: route for route in data["providers"]}
+        self.assertEqual(data["outcomes"]["min_samples"], 20)
+        work = data["outcomes"]["routes"]["used/local/echo"]["work"]
+        self.assertEqual((work["decided"], work["successes"], work["failures"], work["enough"]), (1, 1, 0, False))
+        self.assertEqual(data["outcomes"]["routes"]["refused/local/echo"]["work"]["not_answered_by_reason"],
+                         {"access_denied": 1})
         self.assertEqual([route["provider"] for route in data["providers"]][:3], ["refused", "limited", "used"])
         self.assertEqual(found["used"]["accepts"], ["open", "public", "private"])
         self.assertEqual(found["used"]["quotas"]["requests"]["used"], 1)

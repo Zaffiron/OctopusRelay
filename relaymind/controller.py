@@ -335,9 +335,9 @@ class Controller:
 
     def claim(self, task):
         with transaction(self.db):
-            return self._claim(task, "mock")
+            return self._claim(task, "mock", "work")
 
-    def _claim(self, task, provider):
+    def _claim(self, task, provider, kind=None):
         updated = self.db.execute(
             "UPDATE tasks SET fence=fence+1 WHERE id=? AND state='QUEUED' AND fence=?",
             (task["id"], task["fence"]),
@@ -345,8 +345,8 @@ class Controller:
         if not updated.rowcount:
             raise StaleTask("Stale task or fence")
         task["fence"] += 1
-        attempt = self.db.execute("INSERT INTO attempts(task,fence,provider) VALUES(?,?,?)",
-                                  (task["id"], task["fence"], provider)).lastrowid
+        attempt = self.db.execute("INSERT INTO attempts(task,fence,provider,kind) VALUES(?,?,?,?)",
+                                  (task["id"], task["fence"], provider, kind)).lastrowid
         self.transition(task, "LEASED")
         return attempt
 
@@ -376,7 +376,7 @@ class Controller:
                     if task["state"] != "QUEUED":
                         self.transition(task, "QUEUED", update_attempt=False)
                     route = admission.route
-                    attempt = self._claim(task, route.key)
+                    attempt = self._claim(task, route.key, admission.request.kind)
                     self.router.reserve(attempt, admission)
                     self.transition(task, "RUNNING", provider=route.key, attempt=attempt)
             if not admission:
@@ -730,7 +730,7 @@ class Controller:
         status, result = self._check_answer(task, project, coding, base, self.repo.files(base), output)
         with transaction(self.db):
             self.transition(task, "QUEUED", update_attempt=False)
-            attempt = self._claim(task, route)
+            attempt = self._claim(task, route, "code")
             self._keep_check(attempt, output, result)
             passed = status == "CHECKED"
             self.transition(task, "QUEUED" if passed else "MANUAL", attempt_status=status, provider=route, attempt=attempt,
@@ -757,7 +757,7 @@ class Controller:
             candidate = self._candidate(task)
             if task["state"] != "QUEUED":
                 self.transition(task, "QUEUED", update_attempt=False)
-            attempt = self._claim(task, PERSON)
+            attempt = self._claim(task, PERSON, "review")
             self.db.execute("INSERT INTO reviews VALUES(?,?,?)", (attempt, candidate["id"], json.dumps(
                 {"verdict": "approve", "problems": [], "summary": "Approved by the person in charge"})))
             self.transition(task, "QUEUED", attempt_status="REVIEWED", reason="review_approved", provider=PERSON,
