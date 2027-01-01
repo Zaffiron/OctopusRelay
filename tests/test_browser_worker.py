@@ -10,6 +10,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 from relaymind.browser_adapter import BrowserAdapter, browser_config, call_worker, worker_environment
+from relaymind import browser_worker
 from relaymind.browser_worker import Refused, ask, browser_options, profile_lock
 from relaymind.cloud_config import routes_from
 from relaymind.providers import ProviderError, Request, RouteSafetyError, policy_rejection
@@ -244,15 +245,28 @@ class BrowserWorkerTests(unittest.TestCase):
         with patch("relaymind.browser_worker.find_browser", side_effect=lambda name: "/path/" + name):
             name, engine, options = browser_options({})
         self.assertEqual((name, engine), ("brave", "chromium"))
-        self.assertEqual(options["args"], ["--disable-gpu"])
+        self.assertEqual(options["args"], ["--disable-blink-features=AutomationControlled", "--disable-gpu"])
+        self.assertIn("--enable-automation", options["ignore_default_args"])
         self.assertTrue(options["chromium_sandbox"])
 
     def test_edge_fallback_and_explicit_hardware_setting(self):
         with patch("relaymind.browser_worker.find_browser", side_effect=lambda name: "/edge" if name == "edge" else None):
             name, engine, options = browser_options({"hardware_acceleration": True})
         self.assertEqual(name, "edge")
-        self.assertNotIn("args", options)
+        self.assertEqual(options["args"], ["--disable-blink-features=AutomationControlled"])
         self.assertEqual(browser_options({"browser": "firefox"})[1], "firefox")
+
+    def test_login_opens_installed_browser_without_playwright(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "profile"
+            options = {"executable_path": "/browser/brave"}
+            result = SimpleNamespace(returncode=0)
+            with patch("relaymind.browser_worker.browser_options", return_value=("brave", "chromium", options)), \
+                    patch("relaymind.browser_worker.profile_path", return_value=profile), \
+                    patch("relaymind.browser_worker.subprocess.run", return_value=result) as run:
+                self.assertEqual(browser_worker.run({"config": config(), "login": True}), {"ok": True})
+            self.assertEqual(run.call_args.args[0], ["/browser/brave", f"--user-data-dir={profile}",
+                                                     "--no-first-run", config()["url"]])
 
     def test_complete_response_not_early_pause(self):
         page = Page()

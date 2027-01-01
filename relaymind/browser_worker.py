@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -77,11 +78,13 @@ def browser_options(config):
     if engine == "chromium":
         options["chromium_sandbox"] = True
         # Keep the installed browser's ordinary credential storage and safety features.
-        options["ignore_default_args"] = ["--password-store=basic", "--use-mock-keychain",
+        options["ignore_default_args"] = ["--enable-automation", "--password-store=basic", "--use-mock-keychain",
                                           "--disable-client-side-phishing-detection",
                                           "--unsafely-disable-devtools-self-xss-warnings"]
+        args = ["--disable-blink-features=AutomationControlled"]
         if not config.get("hardware_acceleration", False):
-            options["args"] = ["--disable-gpu"]
+            args.append("--disable-gpu")
+        options["args"] = args
     elif engine == "firefox" and not config.get("hardware_acceleration", False):
         options["firefox_user_prefs"] = {"layers.acceleration.disabled": True}
     return name, engine, options
@@ -226,8 +229,19 @@ def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep, alerts=
 def run(job):
     config = job["config"]
     name, engine, options = browser_options(config)
-    from playwright.sync_api import sync_playwright
     profile = profile_path(name, config)
+    if job.get("login") and options.get("executable_path"):
+        # Open the installed browser normally for manual sign-up/sign-in. Playwright's
+        # automation flags and fresh context can make account providers stall their
+        # login page; the normal browser uses the same isolated persistent profile.
+        with profile_lock(profile):
+            try:
+                subprocess.run([options["executable_path"], f"--user-data-dir={profile}", "--no-first-run",
+                                config["url"]], check=False)
+            except OSError:
+                raise Refused(403) from None
+        return {"ok": True}
+    from playwright.sync_api import sync_playwright
     with profile_lock(profile), sync_playwright() as playwright:
         context = getattr(playwright, engine).launch_persistent_context(str(profile), **options)
         try:
