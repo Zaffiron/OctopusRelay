@@ -38,6 +38,7 @@ EVENTS_SHOWN = 100
 UPDATE_FIRST_SECONDS = 10
 UPDATE_EVERY_SECONDS = 60
 STOP_SECONDS = 15
+WINDOW_SEEN_SECONDS = 10  # The page asks every two seconds, so a recent answer means a window is open.
 PROBE_SECONDS = 10  # How long an answer about a model server counts. The page asks every two seconds.
 LOADING_SECONDS = 180  # A model needs this long at most until its server answers.
 WAKE_POLL_SECONDS = 2
@@ -219,6 +220,7 @@ class Dashboard(ThreadingHTTPServer):
         self.runs = {}
         self.key = key or secrets.token_urlsafe(24)
         self.instance = secrets.token_hex(8)
+        self.seen = 0.0
         self.codes = set()
         self.stopping = False
 
@@ -249,7 +251,7 @@ class Dashboard(ThreadingHTTPServer):
         return self.folders[number]
 
     def stop(self):
-        """End after this answer. Return the runs that are under way, but not those that the person paused."""
+        """End after this answer. Return the runs under way and whether a browser window is open."""
         with self.changing:
             running = [(number, pid) for number, runs in self.runs.items() for pid in runs.busy()]
         found = []
@@ -258,7 +260,7 @@ class Dashboard(ThreadingHTTPServer):
                 if not app.project(pid)["paused"]:
                     found.append([str(self.folder(number)), pid])
         self.stopping = True
-        return {"runs": found}
+        return {"runs": found, "window": time.monotonic() - self.seen < WINDOW_SEEN_SECONDS}
 
     def go_on(self, runs):
         """Start what ran before a restart."""
@@ -580,6 +582,8 @@ class Handler(BaseHTTPRequestHandler):
             if entering:
                 found = phone.approve(body.get("code"), body.get("name")) if away else self.server.enter(body.get("code"))
             else:
+                if not away and method == "GET" and url.path in ("/api/state", "/api/instance"):
+                    self.server.seen = time.monotonic()
                 found = self.server.answer(method, url.path, parse_qs(url.query), body)
                 if away and url.path == "/api/state":
                     found = {**found, "away": True, "folder_window": False}
@@ -700,10 +704,10 @@ def ask_running(settings, path):
         return None
 
 
-def stop_running(settings, *, patience=STOP_SECONDS):
+def stop_running(settings, *, patience=STOP_SECONDS, details=False):
     """Stop a dashboard that is already open. Return its runs as [folder, project], to go on with them."""
     if not ask_running(settings, "code"):
-        return []
+        return ([], {}) if details else []
     print("Octopus Relay is already running. Restarting it...", flush=True)
     stopped = ask_running(settings, "stop")
     deadline = time.monotonic() + (patience if stopped else 0)  # Earlier versions cannot be stopped from here.
@@ -713,7 +717,8 @@ def stop_running(settings, *, patience=STOP_SECONDS):
             print("Please close its window. This one goes on by itself then.", flush=True)
             told = True
         time.sleep(.2)
-    return stopped["runs"] if stopped else []
+    runs = stopped["runs"] if stopped else []
+    return (runs, stopped or {}) if details else runs
 
 
 def reopen_phone(server):
@@ -743,16 +748,21 @@ def open_app(settings, *, port, parallel, show=show_page, restart=reload_process
     When Python source files change, the process replaces itself, resumes running projects and keeps the
     browser key and port, so the already-open page reloads in place instead of opening another window."""
     saved = os.environ.pop(RELOAD_ENV, None)
-    first_start = saved is None
     listen_port, app_key = port, None
     if saved:
         try:
             old = json.loads(saved)
             runs, listen_port, app_key = old.get("runs", []), int(old["port"]), old["key"]
+            first_start = not old.get("window", False)
         except (ValueError, TypeError, KeyError):
             first_start, runs = True, stop_running(settings)
     else:
-        runs = stop_running(settings)
+        previous = settings.running() or {}
+        runs, stopped = stop_running(settings, details=True)
+        reuse = bool(stopped.get("window") and previous.get("key") and previous.get("port"))
+        first_start = not reuse
+        if reuse:
+            app_key, listen_port = previous["key"], int(previous["port"])
     folders = [folder for folder in settings.folders() if folder.is_dir()]
     options = {"settings": settings, "parallel": parallel, "key": app_key}
     try:
@@ -785,9 +795,9 @@ def open_app(settings, *, port, parallel, show=show_page, restart=reload_process
                 print("Source files changed. Restarting Octopus Relay...", flush=True)
                 try:
                     stopped = server.stop()
-                    reloaded.append(stopped.get("runs", []) if isinstance(stopped, dict) else [])
+                    reloaded.append(stopped if isinstance(stopped, dict) else {})
                 except Exception:
-                    reloaded.append([])
+                    reloaded.append({})
                 server.shutdown()
                 return
 
@@ -799,4 +809,6 @@ def open_app(settings, *, port, parallel, show=show_page, restart=reload_process
           reloading=lambda: bool(reloaded))
     if not reloaded:
         return
-    return restart({"runs": reloaded[0], "port": server.server_port, "key": server.key})
+    stopped = reloaded[0]
+    return restart({"runs": stopped.get("runs", []), "port": server.server_port, "key": server.key,
+                    "window": bool(stopped.get("window"))})

@@ -1082,8 +1082,12 @@ async function poll() {
   if (!document.hidden) {
     try {
       if (instance !== null && !busy) {
-        const found = await api("instance");
-        if (found.instance !== instance) { location.reload(); return; }
+        try {
+          const found = await api("instance");
+          if (found.instance !== instance) { location.reload(); return; }
+        } catch (error) {
+          if (error.status !== 404) throw error;  // An older server without this address.
+        }
       }
       await update();
       if (!quiet) fail();

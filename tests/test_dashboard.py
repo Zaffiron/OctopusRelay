@@ -572,7 +572,7 @@ class AppTests(AppCase):
             pages.append((port, code))
             return True
 
-        saved = json.dumps({"runs": [], "port": 0, "key": "saved-key"})
+        saved = json.dumps({"runs": [], "port": 0, "key": "saved-key", "window": True})
         with patch.dict(os.environ, {RELOAD_ENV: saved}), \
                 patch("relaymind.dashboard.source_stamp", side_effect=stamp), \
                 patch("relaymind.dashboard.Dashboard.serve_forever", autospec=True, side_effect=serve_forever), \
@@ -591,9 +591,56 @@ class AppTests(AppCase):
 
     def test_reload_process_replaces_python_interpreter(self):
         with patch("relaymind.dashboard.os.execv") as execv, patch.dict(os.environ, {}, clear=False):
-            reload_process({"runs": [], "port": 8765, "key": "k"})
-            self.assertEqual(json.loads(os.environ[RELOAD_ENV]), {"runs": [], "port": 8765, "key": "k"})
+            reload_process({"runs": [], "port": 8765, "key": "k", "window": True})
+            self.assertEqual(json.loads(os.environ[RELOAD_ENV]),
+                             {"runs": [], "port": 8765, "key": "k", "window": True})
         execv.assert_called_once_with(sys.executable, [sys.executable, "-m", "relaymind", *sys.argv[1:]])
+
+    def test_double_click_reloads_an_open_window_instead_of_opening_another(self):
+        pages, servers = [], []
+        shown = threading.Semaphore(0)
+
+        def show(port, code):
+            pages.append((port, code))
+            shown.release()
+            return True
+
+        original = Dashboard.serve_forever
+        def serve_forever(server, poll_interval=.5):
+            servers.append(server)
+            return original(server, .02)
+
+        def poll_state():
+            try:
+                connection = http.client.HTTPConnection("127.0.0.1", servers[0].server_port, timeout=5)
+                try:
+                    connection.request("GET", "/api/state", headers={"Authorization": f"Bearer {servers[0].key}"})
+                    return connection.getresponse().status == 200
+                finally:
+                    connection.close()
+            except OSError:
+                return False
+
+        with patch("relaymind.dashboard.Dashboard.serve_forever", autospec=True, side_effect=serve_forever), \
+                patch("builtins.print"):
+            first = threading.Thread(target=open_app, args=(self.settings,),
+                                     kwargs={"port": 0, "parallel": 1, "show": show}, daemon=True)
+            first.start()
+            self.assertTrue(shown.acquire(timeout=10))
+            self.until(lambda: len(servers) == 1 and poll_state())
+            second = threading.Thread(target=open_app, args=(self.settings,),
+                                      kwargs={"port": 0, "parallel": 1, "show": show}, daemon=True)
+            second.start()
+            self.until(lambda: len(servers) == 2)
+            first.join(10)
+            self.assertFalse(first.is_alive())
+            self.assertEqual(len(pages), 1)
+            self.assertEqual(servers[1].key, servers[0].key)
+            self.assertEqual(servers[1].server_port, servers[0].server_port)
+            servers[1].stop()
+            servers[1].shutdown()
+            second.join(10)
+        self.assertFalse(second.is_alive())
 
     def test_an_earlier_version_is_waited_for(self):
         server, said = self.begin(), []
