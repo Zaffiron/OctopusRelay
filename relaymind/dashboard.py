@@ -30,7 +30,7 @@ from .folders import browse, choose_in_window, has_folder_window, open_folder
 from .phone import Phone
 from .provider_registry import public_metadata
 from .providers import CLASSIFICATIONS, Request, policy_rejection
-from .repository import inside_windows
+from .repository import Repository, inside_windows
 from .revision import add_task, change_task, keep_plan, remove_task, request_plan
 from .runner import run_project
 
@@ -620,15 +620,21 @@ def source_stamp(root=None):
 def update_from_github(root=None, *, remote="origin", branch="main"):
     """Fast-forward a clean main checkout when GitHub main has moved. Return whether files changed."""
     root = Path(__file__).resolve().parents[1] if root is None else Path(root)
-    def git(*args, timeout=30):
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=timeout,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     try:
+        # WSL's git does not read the Windows core.autocrlf setting. Without the
+        # checkout's line-end options every CRLF file would look modified and the
+        # update would be skipped.
+        line_ends = Repository(root).line_ends()
+        def git(*args, timeout=30):
+            return subprocess.run(["git", "-C", str(root), *line_ends, *args], capture_output=True, text=True,
+                                  timeout=timeout, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         branch_now = git("symbolic-ref", "--quiet", "--short", "HEAD")
         if branch_now.returncode or branch_now.stdout.strip() != branch:
             return False
         if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
-            return False
+            # A CRLF checkout can look dirty under Linux git; ignore CR-at-EOL-only changes.
+            if git("diff", "--quiet", "HEAD", "--ignore-cr-at-eol", "--").returncode:
+                return False
         if git("fetch", "--quiet", remote, branch).returncode:
             return False
         target = git("rev-parse", "--verify", "FETCH_HEAD").stdout.strip()

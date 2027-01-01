@@ -47,6 +47,13 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertFalse((self.work / "another.txt").exists())
         self.assertEqual(self.git(self.work, "branch", "--show-current"), "feature")
 
+    def test_crlf_only_checkout_is_not_treated_as_dirty(self):
+        (self.work / "app.py").write_bytes(b"value = 1\r\n")
+        self.assertTrue(self.git(self.work, "status", "--porcelain", "--untracked-files=no"))
+        self.push_change()
+        self.assertTrue(update_from_github(self.work))
+        self.assertEqual((self.work / "change.txt").read_text(), "new\n")
+
     def test_skips_dirty_tree_and_diverged_main(self):
         (self.work / "app.py").write_text("value = 2\n")
         self.push_change()
