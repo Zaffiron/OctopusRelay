@@ -226,6 +226,18 @@ def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep, alerts=
     raise Refused(504)
 
 
+def prepare_page(context):
+    """Use one page and close tabs restored from a previous manual browser session."""
+    pages = list(context.pages)
+    page = pages[0] if pages else context.new_page()
+    for extra in pages[1:]:
+        try:
+            extra.close()
+        except Exception:
+            pass
+    return page
+
+
 def run(job):
     config = job["config"]
     name, engine, options = browser_options(config)
@@ -249,7 +261,7 @@ def run(job):
     with profile_lock(profile), sync_playwright() as playwright:
         context = getattr(playwright, engine).launch_persistent_context(str(profile), **options)
         try:
-            page = context.pages[0] if context.pages else context.new_page()
+            page = prepare_page(context)
             alerts = {"dialog": False, "popup": False}
 
             def on_dialog(dialog):

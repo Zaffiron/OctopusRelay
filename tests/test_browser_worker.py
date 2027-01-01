@@ -424,6 +424,14 @@ class BrowserWorkerTests(unittest.TestCase):
             call_worker(raw, prompt="x")
         self.assertEqual(raised.exception.status, 403)
 
+    def test_restored_tabs_are_closed_before_asking(self):
+        closed = []
+        extra = SimpleNamespace(close=lambda: closed.append("extra"))
+        page = SimpleNamespace(close=lambda: closed.append("page"))
+        context = SimpleNamespace(pages=[page, extra])
+        self.assertIs(browser_worker.prepare_page(context), page)
+        self.assertEqual(closed, ["extra"])
+
     def test_profile_lock_blocks_concurrent_access_and_releases(self):
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory) / "browser-profile"
