@@ -265,7 +265,9 @@ class AppTests(AppCase):
 
     def test_services_and_keys(self):
         self.begin(Path(self.repo))
-        metadata = self.ask("GET", "/api/state")["provider_metadata"]
+        state = self.ask("GET", "/api/state")
+        self.assertEqual(state["instance"], self.ask("GET", "/api/instance")["instance"])
+        metadata = state["provider_metadata"]
         self.assertEqual(metadata["cloudflare"]["quota_units"], ["requests"])
         self.assertEqual(metadata["derouter"]["extra_quotas"][0]["name"], "requests@60")
         self.assertEqual(metadata["zai"]["privacy_ceiling"], "open")
@@ -542,12 +544,14 @@ class AppTests(AppCase):
                                       kwargs={"port": 0, "parallel": 1, "show": show}, daemon=True)
             thread.start()
             self.assertTrue(shown.acquire(timeout=10))
-            self.until(lambda: len(servers) == 2 and len(pages) == 2)
+            self.until(lambda: len(servers) == 2)
             servers[-1].shutdown()
             thread.join(10)
         self.assertFalse(thread.is_alive())
         self.assertTrue(any("Source files changed" in text for text in said))
-        self.assertEqual(pages[0][0], pages[1][0])
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(servers[0].key, servers[1].key)
+        self.assertNotEqual(servers[0].instance, servers[1].instance)
 
     def test_an_earlier_version_is_waited_for(self):
         server, said = self.begin(), []

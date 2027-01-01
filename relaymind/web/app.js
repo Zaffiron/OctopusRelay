@@ -7,7 +7,7 @@ const AT_HOME = ["127.0.0.1", "localhost"].includes(location.hostname);
 let key = location.hash.slice(1);
 const $ = id => document.getElementById(id);
 const shown = {};  // What each part of the page was last built from, so that it changes only with its data.
-let page = "projects", selected = null, busy = false, folder = null, state = null;
+let page = "projects", selected = null, busy = false, folder = null, state = null, instance = null;
 
 function el(tag, options = {}, ...children) {
   const { dataset, ...rest } = options;
@@ -1045,6 +1045,7 @@ const emptyPage = () => [el("h1", {}, "No projects in this folder yet"),
 
 async function loadState() {
   state = await api("state");
+  instance = state.instance;
   if (folder === null && state.folders.length) {
     const last = state.folders.findIndex(item => item.path === localStorage.getItem("folder"));
     folder = last < 0 ? state.folders.length - 1 : last;
@@ -1080,6 +1081,10 @@ let quiet = true;  // An error from a click stays until the next successful clic
 async function poll() {
   if (!document.hidden) {
     try {
+      if (instance !== null && !busy) {
+        const found = await api("instance");
+        if (found.instance !== instance) { location.reload(); return; }
+      }
       await update();
       if (!quiet) fail();
       quiet = true;

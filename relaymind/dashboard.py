@@ -204,7 +204,7 @@ class Runs:
 class Dashboard(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, folders, load_routes, *, settings=None, port=0, parallel=2):
+    def __init__(self, folders, load_routes, *, settings=None, port=0, parallel=2, key=None):
         """Without settings, the folders and AI services are fixed."""
         super().__init__(("127.0.0.1", port), Handler)
         self.folders, self.settings, self.parallel = list(folders), settings, parallel
@@ -216,7 +216,8 @@ class Dashboard(ThreadingHTTPServer):
         self.probes = {}  # Port of a model server: (whether it answered, when it was asked).
         self.coder_started = None
         self.runs = {}
-        self.key = secrets.token_urlsafe(24)
+        self.key = key or secrets.token_urlsafe(24)
+        self.instance = secrets.token_hex(8)
         self.codes = set()
         self.stopping = False
 
@@ -353,8 +354,10 @@ class Dashboard(ThreadingHTTPServer):
             return {"folders": [{"name": folder.name, "path": str(folder)} for folder in self.folders],
                     "editable": self.settings is not None, "sandbox": shutil.which("bwrap") is not None,
                     "system": sys.platform, "folder_window": has_folder_window(),
-                    "provider_metadata": public_metadata(),
+                    "provider_metadata": public_metadata(), "instance": self.instance,
                     "coder": self.coder() if self.settings else None}
+        if (method, path) == ("GET", "/api/instance"):
+            return {"instance": self.instance}
         if (method, path) == ("POST", "/api/code"):
             return {"code": self.new_code()}
         if not self.settings:
@@ -733,17 +736,20 @@ def open_app(settings, *, port, parallel, show=show_page):
     When Python source files change, the app restarts itself and resumes projects that were running."""
     runs = stop_running(settings)
     listen_port = port
+    app_key = None
+    first_start = True
     while True:
         folders = [folder for folder in settings.folders() if folder.is_dir()]
-        options = {"settings": settings, "parallel": parallel}
+        options = {"settings": settings, "parallel": parallel, "key": app_key}
         try:
             server = Dashboard(folders, settings.routes, port=listen_port, **options)
         except OSError:  # Another program uses this port.
             server = Dashboard(folders, settings.routes, port=0, **options)
         listen_port = server.server_port
+        app_key = server.key
         settings.started(server.server_port, server.key)
         server.go_on(runs)
-        if server.phone.wanted():
+        if first_start and server.phone.wanted():
             threading.Thread(target=reopen_phone, args=(server,), daemon=True).start()
 
         def show_and_tell(code, server=server):
@@ -751,7 +757,9 @@ def open_app(settings, *, port, parallel, show=show_page):
             print("The page is open. If you do not see it, open the address above.\n" if show(server.server_port, code)
                   else "PROBLEM: The browser did not open by itself. Open the address above.\n", end="", flush=True)
 
-        threading.Thread(target=show_and_tell, args=(server.new_code(),), daemon=True).start()
+        if first_start:
+            threading.Thread(target=show_and_tell, args=(server.new_code(),), daemon=True).start()
+        first_start = False
         reloaded = []
 
         def watch():
