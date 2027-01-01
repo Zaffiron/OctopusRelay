@@ -7,6 +7,7 @@ Requests that Tailscale passes on from a phone need the key of an approved devic
 
 import hmac
 import json
+import os
 import re
 import secrets
 import shlex
@@ -34,6 +35,8 @@ from .revision import add_task, change_task, keep_plan, remove_task, request_pla
 from .runner import run_project
 
 EVENTS_SHOWN = 100
+UPDATE_FIRST_SECONDS = 10
+UPDATE_EVERY_SECONDS = 60
 STOP_SECONDS = 15
 PROBE_SECONDS = 10  # How long an answer about a model server counts. The page asks every two seconds.
 LOADING_SECONDS = 180  # A model needs this long at most until its server answers.
@@ -614,6 +617,42 @@ def source_stamp(root=None):
             for stat in (path.stat(),)}
 
 
+def update_from_github(root=None, *, remote="origin", branch="main"):
+    """Fast-forward a clean main checkout when GitHub main has moved. Return whether files changed."""
+    root = Path(__file__).resolve().parents[1] if root is None else Path(root)
+    def git(*args, timeout=30):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    try:
+        branch_now = git("symbolic-ref", "--quiet", "--short", "HEAD")
+        if branch_now.returncode or branch_now.stdout.strip() != branch:
+            return False
+        if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+            return False
+        if git("fetch", "--quiet", remote, branch).returncode:
+            return False
+        target = git("rev-parse", "--verify", "FETCH_HEAD").stdout.strip()
+        if not target or git("rev-parse", "HEAD").stdout.strip() == target:
+            return False
+        if git("merge-base", "--is-ancestor", "HEAD", target).returncode:
+            return False
+        return git("merge", "--ff-only", "--quiet", target).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def auto_update_loop(server):
+    """Check GitHub main now and then periodically; the source watcher reloads after a fast-forward."""
+    time.sleep(UPDATE_FIRST_SECONDS)
+    while not server.stopping:
+        try:
+            if update_from_github():
+                print("Updated from GitHub main. Reloading...", flush=True)
+        except Exception:
+            pass
+        time.sleep(UPDATE_EVERY_SECONDS)
+
+
 def serve(server, message, *, reloading=None):
     with server:
         print(message, flush=True)
@@ -728,6 +767,8 @@ def open_app(settings, *, port, parallel, show=show_page):
                     return
 
         threading.Thread(target=watch, daemon=True).start()
+        if "unittest" not in sys.modules:
+            threading.Thread(target=auto_update_loop, args=(server,), daemon=True).start()
         serve(server, f"Octopus Relay is running at {server.address}\n"
                       "Keep this window open while you use it. Close it to stop.\nOpening the page in your browser...",
               reloading=lambda: bool(reloaded))

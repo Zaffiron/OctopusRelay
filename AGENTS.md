@@ -16,6 +16,17 @@ Read everything the task concerns in full before acting or reporting: the rules,
 
 In the final report, say which search you ran, whether you reused, extended or created a tool, what you tested, and what you did not.
 
+## Branch, worktree and pull request workflow
+
+- Never commit directly to `main` or push to `main` from this checkout.
+- Create a separate `git worktree` and branch from `main` for every change (for example
+  `git worktree add ../OctopusRelay-worktrees/<branch> -b <branch> main`), make and test the
+  change there, commit it, push the branch, and open a pull request on GitHub.
+- Let the owner merge the pull request on GitHub; do not merge or fast-forward `main` yourself.
+- The running app watches clean `main` checkouts and fast-forwards them when GitHub `main`
+  advances after a merged pull request, then reloads itself. Keep the main checkout on a clean
+  `main` branch for that automatic update to work.
+
 ## In this repository
 
 - The code is Python 3.10+ with no dependencies. Only the sandbox needs a program, bubblewrap. Its tests are skipped without it, so install it before changing `sandbox.py`. The package is named `relaymind`.
