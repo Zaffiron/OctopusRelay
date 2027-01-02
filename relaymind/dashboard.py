@@ -424,7 +424,27 @@ class Dashboard(ThreadingHTTPServer):
             return None
         return self.phone.state()
 
+    def change_priority(self, body):
+        """Apply one suggested priority change after checking that the shown starting value is still current."""
+        if not self.settings:
+            raise ValueError("AI services are fixed in this view")
+        service, current, proposed = body.get("service"), body.get("from"), body.get("to")
+        if not isinstance(service, str) or type(current) is not int or type(proposed) is not int:
+            raise ValueError("Enter the priority change that the suggestion showed")
+        with self.changing:
+            entry = next((item for item in self.settings.entries()
+                          if self.settings.entry_key(item) == service), None)
+            if entry is None:
+                raise ValueError("This AI service is not in the configuration any more")
+            if entry.get("priority", 0) != current:
+                raise ValueError("The priority changed meanwhile. Read the suggestions again")
+            self.settings.save_service({**entry, "priority": proposed}, replaces=service)
+        return {}
+
     def _in_folder(self, method, number, path, body):
+        if path == "providers/priority" and method == "POST":
+            self.folder(number)
+            return self.change_priority(body)
         if path == "projects":
             with self.view(number) as app:
                 if method == "POST":

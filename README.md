@@ -318,7 +318,9 @@ Under **Suggested priority changes** Relay compares those records. It suggests r
 when both services have enough judged answers for a task, their 95% ranges do not overlap, another task does not
 clearly favor the other direction, and the current priority puts the stronger service behind. Each suggestion
 shows the exact priority change and the statistics behind it: successes, answers judged, rate, confidence range
-and failure breakdown for both services. Nothing is changed automatically; use Change on the service if you agree.
+and failure breakdown for both services. Nothing is changed automatically; choose **Use this priority** to apply
+that suggestion, or change the service yourself. Applying checks that the old priority is still current, so a stale
+suggestion changes nothing and asks you to look again.
 
 ### Several tasks at the same time
 

@@ -304,6 +304,26 @@ class AppTests(AppCase):
         self.ask("POST", "/api/services", {"entry": self.entry("other", account="second")})
         self.assertIn(second, [route["key"] for route in self.services()])
 
+    def test_a_suggested_priority_change_can_be_applied_from_the_page(self):
+        self.begin(Path(self.repo))
+        secret = "gsk_" + "a" * 30
+        first, second = "groq/main/openai/gpt-oss-20b", "groq/main/openai/gpt-4090"
+        self.ask("POST", "/api/services", {"entry": self.entry(priority=10), "key": secret})
+        self.ask("POST", "/api/services", {"entry": self.entry("openai/gpt-4090", priority=20)})
+        self.ask("POST", "/api/folders/0/providers/priority", {"service": first, "from": 10, "to": 21})
+        routes = {route["key"]: route for route in self.services()}
+        self.assertEqual((routes[first]["priority"], routes[second]["priority"]), (21, 20))
+        self.assertIn("changed meanwhile", self.ask(
+            "POST", "/api/folders/0/providers/priority", {"service": first, "from": 10, "to": 30},
+            status=400)["error"])
+        self.assertIn("not in the configuration", self.ask(
+            "POST", "/api/folders/0/providers/priority", {"service": "gone/main/model", "from": 1, "to": 2},
+            status=400)["error"])
+        self.assertIn("priority change", self.ask(
+            "POST", "/api/folders/0/providers/priority", {"service": first, "from": "21", "to": 30},
+            status=400)["error"])
+        self.assertEqual([route["priority"] for route in self.services()], [21, 20])
+
     def test_a_stopped_service_can_be_used_again_but_a_waiting_time_stays(self):
         adapters = [ScriptedAdapter(ProviderError(401)), ScriptedAdapter(ProviderError(429, retry_after=60))]
         routes = [self.route("refused", adapters[0]), self.route("limited", adapters[1])]
