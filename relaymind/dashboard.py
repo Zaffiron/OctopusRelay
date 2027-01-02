@@ -440,10 +440,12 @@ class Dashboard(ThreadingHTTPServer):
                 comparison = benchmark.latest(app)
                 if comparison:
                     comparison.update(self.runs_in(number).state(comparison["id"]))
+                providers = [{**route, "entry": entries.get(route["key"]), "server": servers.get(route["key"])}
+                             for route in provider_list(app)]
+                history = self.folder_outcomes(number, app)
+                history["suggestions"] = outcomes.suggestions(history, {route["key"]: route["priority"] for route in providers})
                 return {"now": app.router.clock(), "comparison": comparison, "record": benchmark.record(app),
-                        "outcomes": self.folder_outcomes(number, app), "account_checks": account_checks.payload(),
-                        "providers": [
-                    {**route, "entry": entries.get(route["key"]), "server": servers.get(route["key"])} for route in provider_list(app)]}
+                        "outcomes": history, "account_checks": account_checks.payload(), "providers": providers}
         if path == "comparison" and method == "POST":
             with self.view(number, self.load_routes()) as app:
                 pid = benchmark.start(app)
