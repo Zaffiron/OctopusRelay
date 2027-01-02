@@ -14,7 +14,7 @@ from unittest.mock import patch
 from relaymind.runner import run_project
 
 from relaymind.controller import controller
-from relaymind.providers import PolicyEvidence, ProviderError, Quota, Result, Route
+from relaymind.providers import PolicyEvidence, ProviderError, Quota, Result, Route, RouteSafetyError
 from relaymind.repository import Repository
 from relaymind.store import SCHEMA
 
@@ -118,6 +118,20 @@ class RoutingTests(unittest.TestCase):
             ).fetchone()[0], "access_denied")
         self.assertEqual(len(primary.calls), 3)
         self.assertEqual(len(backup.calls), 1)
+
+    def test_route_safety_failure_keeps_the_safe_reason_in_its_event(self):
+        route = self.route("provider", ScriptedAdapter(RouteSafetyError(reason="model_label_mismatch")))
+        with self.app(route) as app:
+            pid = app.plan("demo", [], policy="zero-cost")
+            app.run(pid)
+            payload = json.loads(app.db.execute(
+                "SELECT payload FROM events WHERE type='QUEUED' AND payload LIKE '%provider%' "
+                "ORDER BY seq DESC LIMIT 1").fetchone()[0])
+            self.assertEqual((payload["reason"], payload["detail"]),
+                             ("route_safety_violation", "model_label_mismatch"))
+            self.assertEqual(app.db.execute(
+                "SELECT disabled_reason FROM provider_state WHERE route=?", (route.key,)).fetchone()[0],
+                "route_safety_violation")
 
     def test_overload_retry_after_sets_the_wait(self):
         adapter = ScriptedAdapter(ProviderError(529, retry_after=30))

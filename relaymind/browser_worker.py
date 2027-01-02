@@ -23,8 +23,8 @@ BROWSERS = {
 
 
 class Refused(Exception):
-    def __init__(self, status, *, safety=False):
-        self.status, self.safety = status, safety
+    def __init__(self, status, *, safety=False, reason=None):
+        self.status, self.safety, self.reason = status, safety, reason
 
 
 def origin(url):
@@ -60,21 +60,21 @@ def browser_options(config):
                 name, options["executable_path"] = candidate, path
                 break
         else:
-            raise Refused(403)
+            raise Refused(403, reason="browser_missing")
     elif name in BROWSERS:
         path = find_browser(name)
         if not path:
-            raise Refused(403)
+            raise Refused(403, reason="browser_missing")
         options["executable_path"] = path
     elif name == "custom":
         path = os.environ.get("OCTOPUS_RELAY_BROWSER_EXECUTABLE")
         if not path or not Path(path).is_file():
-            raise Refused(403)
+            raise Refused(403, reason="browser_missing")
         options["executable_path"] = path
     elif name in ("firefox", "webkit"):
         engine = name  # Playwright's own installed browser, not an everyday profile.
     elif name != "chromium":
-        raise Refused(403)
+        raise Refused(403, reason="browser_unknown")
     if engine == "chromium":
         options["chromium_sandbox"] = True
         # Keep the installed browser's ordinary credential storage and safety features.
@@ -117,14 +117,14 @@ def profile_lock(profile):
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                 locked = True
             except OSError:
-                raise Refused(503) from None
+                raise Refused(503, reason="profile_busy") from None
         else:
             import fcntl
             try:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 locked = True
             except OSError:
-                raise Refused(503) from None
+                raise Refused(503, reason="profile_busy") from None
         yield
     finally:
         try:
@@ -138,36 +138,48 @@ def profile_lock(profile):
             handle.close()
 
 
+def shown(locator):
+    """Only elements a person can see count; hidden or offscreen copies are ignored."""
+    return [item for item in locator.all() if item.is_visible()]
+
+
 def visible(page, selector):
-    return any(item.is_visible() for item in page.locator(selector).all())
+    return bool(shown(page.locator(selector)))
 
 
 def assert_route(page, config):
     if origin(page.url) != origin(config["url"]):
-        raise Refused(403, safety=True)
+        raise Refused(403, safety=True, reason="origin_changed")
     selectors = config["selectors"]
     if visible(page, selectors["paid"]):
-        raise Refused(402, safety=True)
+        raise Refused(402, safety=True, reason="paid_indicator")
     if visible(page, selectors["quota"]):
-        raise Refused(429)
+        raise Refused(429, reason="quota_indicator")
     if visible(page, selectors["blocked"]):
-        raise Refused(403)
-    model = page.locator(selectors["model"])
-    if (not visible(page, selectors["free"]) or model.count() != 1
-            or not model.is_visible() or model.inner_text().strip() != config["model_label"]):
-        raise Refused(403, safety=True)
+        raise Refused(403, reason="blocked_indicator")
+    if not visible(page, selectors["free"]):
+        raise Refused(403, safety=True, reason="free_indicator_missing")
+    models = shown(page.locator(selectors["model"]))
+    if not models:
+        raise Refused(403, safety=True, reason="model_label_missing")
+    if len(models) != 1:
+        raise Refused(403, safety=True, reason="model_label_not_unique")
+    if models[0].inner_text().strip() != config["model_label"]:
+        raise Refused(403, safety=True, reason="model_label_mismatch")
 
 
 def check_unexpected(alerts, context):
-    if alerts and (alerts.get("dialog") or alerts.get("popup")):
-        raise Refused(403, safety=True)
+    if alerts and alerts.get("dialog"):
+        raise Refused(403, safety=True, reason="dialog")
+    if alerts and alerts.get("popup"):
+        raise Refused(403, safety=True, reason="popup")
     if context is not None and len(context.pages) > 1:
         for extra in context.pages[1:]:
             try:
                 extra.close()
             except Exception:
                 pass
-        raise Refused(403, safety=True)
+        raise Refused(403, safety=True, reason="extra_window")
 
 
 def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep, alerts=None, context=None):
@@ -177,19 +189,20 @@ def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep, alerts=
     page.goto(config["url"], wait_until="domcontentloaded", timeout=30_000)
     check_unexpected(alerts, context)
     if origin(page.url) != origin(config["url"]):
-        raise Refused(403, safety=True)
+        raise Refused(403, safety=True, reason="origin_changed")
     try:
         page.locator(selectors["composer"]).wait_for(state="visible", timeout=30_000)
     except Exception:
         # Missing composer may be a login, a changed UI, or a quota wall. No prompt has left.
         assert_route(page, config)
-        raise Refused(403) from None
+        raise Refused(403, reason="composer_missing") from None
     assert_route(page, config)
     check_unexpected(alerts, context)
     answers = page.locator(selectors["answer"])
-    if answers.count() or visible(page, selectors["busy"]) or visible(page, selectors["complete"]):
+    if shown(answers) or visible(page, selectors["busy"]) or visible(page, selectors["complete"]):
         # Avoid stale answers and sharing context between unrelated projects.
-        raise Refused(403, safety=True)
+        reason = "stale_answer" if shown(answers) else "stale_completion"
+        raise Refused(403, safety=True, reason=reason)
     page.locator(selectors["composer"]).fill(prompt, timeout=10_000)
     check_unexpected(alerts, context)
     assert_route(page, config)
@@ -201,15 +214,16 @@ def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep, alerts=
     while clock() < deadline:
         check_unexpected(alerts, context)
         if origin(page.url) != origin(config["url"]):
-            raise Refused(403, safety=True)
+            raise Refused(403, safety=True, reason="origin_changed")
         assert_route(page, config)
-        if answers.count() == 1:
-            answer = answers.first
+        present = shown(answers)
+        if len(present) == 1:
+            answer = present[0]
             complete = visible(page, selectors["complete"])
             busy = visible(page, selectors["busy"])
-            content = answer.inner_text() if answer.is_visible() else ""
+            content = answer.inner_text()
             if len(content.encode()) > MAX_OUTPUT:
-                raise Refused(502)
+                raise Refused(502, reason="answer_too_large")
             if content.strip() and complete and not busy:
                 if content != previous or stable_since is None:
                     previous, stable_since = content, clock()
@@ -219,11 +233,11 @@ def ask(page, config, prompt, *, clock=time.monotonic, sleep=time.sleep, alerts=
                     return content
             else:
                 stable_since = None
-        elif answers.count() > 1:
-            raise Refused(403, safety=True)
+        elif len(present) > 1:
+            raise Refused(403, safety=True, reason="multiple_answers")
         sleep(0.5)
     # Do not mistake a paused/thinking or truncated response for finished output.
-    raise Refused(504)
+    raise Refused(504, reason="answer_timeout")
 
 
 def prepare_page(context):
@@ -255,7 +269,7 @@ def run(job):
                 )
                 process.wait()
             except OSError:
-                raise Refused(403) from None
+                raise Refused(403, reason="browser_start_failed") from None
         return {"ok": True}
     from playwright.sync_api import sync_playwright
     with profile_lock(profile), sync_playwright() as playwright:
@@ -301,6 +315,8 @@ def main():
         response = run(job)
     except Refused as error:
         response = {"status": error.status, "safety": error.safety}
+        if error.reason:
+            response["reason"] = error.reason
     except ImportError:
         response = {"status": 403}
     except Exception:

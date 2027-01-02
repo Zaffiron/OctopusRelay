@@ -97,7 +97,10 @@ def call_worker(config, *, prompt=None, login=False):
     except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
         raise ProviderError() from None
     if response.get("safety") is True:
-        raise RouteSafetyError()
+        why = response.get("reason")
+        # Only a short local code from the worker may be shown; never a page text or URL.
+        safe = why if isinstance(why, str) and re.fullmatch(r"[a-z][a-z_]{1,39}", why) else None
+        raise RouteSafetyError(reason=safe)
     if "status" in response:
         status = response["status"]
         raise ProviderError(status if type(status) is int and 400 <= status <= 599 else 502)

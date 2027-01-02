@@ -37,12 +37,13 @@ class Result:
 
 
 class ProviderError(Exception):
-    def __init__(self, status=None, *, retry_after=None, draft=b""):
+    def __init__(self, status=None, *, retry_after=None, draft=b"", reason=None):
         """Normalize a provider status and any Retry-After delay to seconds."""
         super().__init__("Provider request failed")
         self.status = status
         self.retry_after = retry_after
         self.draft = draft
+        self.reason = reason
 
 
 class RouteSafetyError(ProviderError):
