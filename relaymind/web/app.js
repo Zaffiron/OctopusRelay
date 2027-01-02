@@ -195,6 +195,11 @@ const rejectionText = item => {
   return `${rejectionProblem(item)}${output ? ` — ${output}` : ""}`;
 };
 
+const taskFailure = (task, numbers) => {
+  const latest = task.rejected?.at(-1);
+  return latest ? `Task ${numbers.get(task.id) ?? task.id} (${service(latest.provider)}): ${rejectionText(latest)}` : "";
+};
+
 function taskRow(task, project, numbers, work) {
   const replanning = work && project.replanning, newer = task.kind === "plan" && project.replanning;
   const [tone, , sentence] = taskState(task, project, numbers), more = [];
@@ -388,14 +393,12 @@ function projectPage(project) {
         dataset: { key: "action" }, onclick: event => act(event.currentTarget, inFolder(`projects/${project.id}/${action}`)) }, label)),
     project.error && el("p", { className: "note bad", role: "alert" }, `The run stopped. ${project.error}`),
     stuck.length > 0 && el("p", { className: "note" }, project.replanning ? stuck.includes(planning)
-      ? "No usable new plan came back after several tries. Try again, or keep the old plan." : "A new plan is on its way for the tasks that are not done."
-      : stuck.some(task => task.kind === "plan") ? "No usable plan came back after several tries. Try again, or create a new project with a clearer goal or your own steps."
+      ? `No usable new plan came back after several tries. ${taskFailure(planning, numbers)} Try again, or keep the old plan.`
+      : "A new plan is on its way for the tasks that are not done."
+      : stuck.some(task => task.kind === "plan") ? `No usable plan came back after several tries. ${stuck.filter(task => task.kind === "plan").map(task => taskFailure(task, numbers)).filter(Boolean).join("; ")} Try again, or create a new project with a clearer goal or your own steps.`
       : stuck.includes(judging) ? project.goal_check ? "All tasks are done, but the result still lacks something you asked for. Read below what it is, then decide."
-        : "All tasks are done, but no AI could compare the result with your request. Try again, or finish without this."
-      : `Stopped after several wrong answers. ${stuck.map(task => {
-          const latest = task.rejected?.at(-1);
-          return latest ? `Task ${numbers.get(task.id) ?? task.id} (${service(latest.provider)}): ${rejectionText(latest)}` : `Task ${numbers.get(task.id) ?? task.id}`;
-        }).join("; ")}. The accepted work is kept. ${project.coding ? "Use your own AI chat, or try again with a hint." : "Try again."}`),
+        : `All tasks are done, but no usable comparison came back. ${taskFailure(judging, numbers)} Try again, or finish without this.`
+      : `Stopped after several wrong answers. ${stuck.map(task => taskFailure(task, numbers) || `Task ${numbers.get(task.id) ?? task.id}`).join("; ")}. The accepted work is kept. ${project.coding ? "Use your own AI chat, or try again with a hint." : "Try again."}`),
     work.length > 1 && el("section", {}, el("h2", {}, "Order of the tasks"), graph(work, project, numbers)),
     el("section", {}, el("h2", {}, "Tasks"), el("ol", { className: "rows" },
       judging && !judging.acceptance && taskRow(judging, project, numbers), planning && taskRow(planning, project, numbers),

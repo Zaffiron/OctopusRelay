@@ -161,6 +161,23 @@ class ReviewTests(CodingCase):
             self.assertEqual(self.statuses(app), [("one/local/echo", "COMMITTED"), ("one/local/judge", "INVALID_REVIEW"),
                                                   ("one/local/spare", "REVIEWED")])
 
+    def test_stopped_unreadable_review_is_explained_and_writes_a_hint(self):
+        from relaymind.dashboard import project_status
+        writer = CodeWorker(FIX)
+        reviewer = CodeWorker(b"LGTM", b"LGTM", b"LGTM")
+        with self.app(*self.pair(writer, reviewer)) as app:
+            pid = self.start(app)
+            app.run(pid)
+            task = project_status(app, pid)["tasks"][0]
+            self.assertEqual(task["state"], "NEEDS_REVIEW")
+            last = task["rejected"][-1]
+            self.assertEqual(last["status"], "INVALID_REVIEW")
+            self.assertIn("complete JSON object", last["explanation"])
+            self.assertIn("verdict", last["hint"])
+            app.retry(1)
+            hint = app.db.execute("SELECT hint FROM tasks WHERE id=1").fetchone()[0]
+            self.assertEqual(hint, last["hint"])
+
     def test_checked_change_waits_for_its_reviewer_across_restarts(self):
         writer = CodeWorker(FIX)
         with self.app(*self.pair(writer, CodeWorker(ProviderError(429, retry_after=30)))) as app:

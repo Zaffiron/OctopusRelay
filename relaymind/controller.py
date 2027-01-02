@@ -60,6 +60,9 @@ HINT = "The person in charge says this about the task: "
 
 # Ways in which a worker's answer was wrong. Together they count towards one limit.
 WRONG_CHANGE = ("INVALID_CHANGE", "CHECK_FAILED", "REVIEW_REJECTED")
+# Attempts that were turned down and should be explained when a task stops.
+REJECTED_ATTEMPTS = ("INVALID_CHANGE", "CHECK_FAILED", "REVIEW_REJECTED", "INVALID_REVIEW", "CONFLICT",
+                     "INVALID_PROPOSAL", "INVALID_DECISION", "INVALID_CHECK")
 
 
 @dataclass(frozen=True)
@@ -307,9 +310,9 @@ class Controller:
             raise ValueError("Unknown task")
         if task["state"] != "NEEDS_REVIEW":
             raise ValueError("Only a task that stopped after wrong answers can be tried again")
-        hint = hint.strip()
+        hint, given = hint.strip(), hint.strip()
         project = self.project(task["project"])
-        if not hint and project["coding"]:
+        if not hint:
             rejected = self.rejected(tid)
             if rejected:
                 hint = failures.describe(rejected[-1])["hint"]
@@ -317,7 +320,7 @@ class Controller:
             raise ValueError(f"The hint is longer than {MAX_HINT_BYTES} bytes")
         if CREDENTIAL_MARKER.search(hint):
             raise ValueError("The hint looks like it contains a secret")
-        if hint and not project["coding"]:
+        if given and not project["coding"]:
             raise ValueError("Only projects that change code can use a hint")
         with transaction(self.db):
             self.db.execute(
@@ -791,19 +794,40 @@ class Controller:
             context.reject(problem, None if shown and row["id"] <= shown else row["body"].decode(errors="replace"))
 
     def rejected(self, tid):
-        """What happened to each wrong change of a task, for the person who has to step in."""
+        """What happened to each turned-down answer of a task, for the person who has to step in."""
+        marks = ",".join("?" * len(REJECTED_ATTEMPTS))
         rows = self.db.execute(
-            """SELECT attempts.status, provider, checks.status AS result, checks.revision, checks.output, review
-               FROM attempts JOIN checks ON checks.attempt=attempts.id LEFT JOIN reviews ON reviews.candidate=attempts.id
-               WHERE task=? AND attempts.status!='COMMITTED' ORDER BY attempts.id""", (tid,))
+            f"""SELECT attempts.id AS attempt, attempts.status, attempts.provider, attempts.fence,
+                       checks.status AS result, checks.revision, checks.output, review, provider_drafts.body AS draft
+                FROM attempts LEFT JOIN checks ON checks.attempt=attempts.id
+                LEFT JOIN reviews ON reviews.candidate=attempts.id
+                LEFT JOIN provider_drafts ON provider_drafts.attempt=attempts.id
+                WHERE attempts.task=? AND attempts.status IN ({marks}) ORDER BY attempts.id""",
+            (tid, *REJECTED_ATTEMPTS))
         found = []
         for row in rows:
             item = {key: row[key] for key in ("status", "provider", "result", "revision")}
-            output = (row["output"] or b"").decode(errors="replace")
+            output = row["output"] if row["output"] is not None else row["draft"]
+            output = (output or b"").decode(errors="replace")
             item["output"] = without_secrets(output[-FAILURE_OUTPUT_CHARACTERS:])[-FAILURE_OUTPUT_CHARACTERS:]
             item["review"] = json.loads(row["review"]) if row["review"] else None
+            if row["status"] in ("INVALID_PROPOSAL", "INVALID_DECISION", "INVALID_REVIEW", "INVALID_CHECK"):
+                item["reason"] = self._rejection_reason(tid, row["attempt"])
             found.append(item)
         return found
+
+    def _rejection_reason(self, tid, attempt):
+        """The safe parse-error code of a turned-down planning, review or goal answer, from its event."""
+        for (payload,) in self.db.execute(
+                "SELECT payload FROM events WHERE type IN ('QUEUED','NEEDS_REVIEW') AND payload LIKE ? ORDER BY seq DESC",
+                (f'%"task": {tid},%',)):
+            try:
+                found = json.loads(payload)
+            except (TypeError, ValueError):
+                continue
+            if found.get("attempt") == attempt and found.get("reason"):
+                return found["reason"]
+        return None
 
     def _review_change(self, task, project, coding, excluded, candidate):
         base = self.repo.head(candidate["revision"] + "^")
@@ -886,8 +910,11 @@ class Controller:
                                   *goal.as_rule(self.db, project["id"], planner=True), *remaining(self, task), *material])
 
         def request_for(route):
-            room = route.context_bytes - len(task["objective"].encode()) - 2
-            return Request(task["objective"], project["privacy"], "plan", context.text(room) if context else "")
+            objective = task["objective"]
+            if task["hint"] and not coding:
+                objective += "\n\n" + HINT + task["hint"]
+            room = route.context_bytes - len(objective.encode()) - 2
+            return Request(objective, project["privacy"], "plan", context.text(room) if context else "")
         return request_for
 
     def _read_proposal(self, task, route, attempt, output, excluded, *, status="INVALID_PROPOSAL",
