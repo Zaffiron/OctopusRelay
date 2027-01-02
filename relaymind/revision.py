@@ -154,7 +154,7 @@ def change_task(app, tid, objective=None, acceptance=None, needs=None):
         if new_text:
             _drop_changes(app, tid)
             app.db.execute(
-                """UPDATE tasks SET objective=?, acceptance=?, hint='', state='QUEUED', retry_at=NULL,
+                """UPDATE tasks SET objective=?, acceptance=?, hint='', auto_tries=0, state='QUEUED', retry_at=NULL,
                           tries_after=(SELECT coalesce(max(id), 0) FROM attempts WHERE task=tasks.id) WHERE id=?""",
                 (objective, acceptance, tid))
         # Both texts, because the final comparison has to know what the person replaced, and the task keeps only the new one.

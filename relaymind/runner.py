@@ -27,6 +27,9 @@ def run_project(directory, pid, routes, *, resume=False, wait_for_quota=False, p
                 if app.run(pid, single_step=True, parallel=parallel):
                     waiting_until = None
                     continue
+                if app.auto_retry(pid):
+                    waiting_until = None
+                    continue
                 if not wait_for_quota or app.project(pid)["paused"]:
                     return
                 retry_at = app.retry_at(pid)

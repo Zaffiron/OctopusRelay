@@ -111,8 +111,13 @@ CREATE INDEX attempts_kind ON attempts(provider, kind);
 PRAGMA user_version=9;
 """
 
+MIGRATION_10 = """
+ALTER TABLE tasks ADD COLUMN auto_tries INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version=10;
+"""
 
-VERSION = 9
+
+VERSION = 10
 
 
 class StaleTask(ValueError):
@@ -154,6 +159,9 @@ def connect(path):
     if version == 8:
         db.executescript("BEGIN IMMEDIATE;" + MIGRATION_9 + "COMMIT;")
         version = 9
+    if version == 9:
+        db.executescript("BEGIN IMMEDIATE;" + MIGRATION_10 + "COMMIT;")
+        version = 10
     elif version != VERSION:
         raise ValueError("Unsupported database version")
     return db
