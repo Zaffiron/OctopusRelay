@@ -6,6 +6,7 @@ from unittest.mock import patch
 from relaymind import sandbox
 from relaymind.changes import MAX_REJECTED_CHANGES
 from relaymind.controller import ADD_A_TEST, REPAIR_RULE, Coding
+from relaymind.dashboard import project_status
 from relaymind.providers import ProviderError, Quota
 from tests.test_coding import FIX, WRONG, CodeWorker, CodingCase, answer, doubles
 from tests.test_review import APPROVE, REJECT
@@ -186,6 +187,24 @@ class StuckTests(CodingCase):
         self.assertIn("[line removed: it looks like a secret]", output)
         self.assertIn("AssertionError: 3 != 4", output)
         self.assertNotIn("abcdefgh12345", output)
+
+    def test_a_stopped_task_explains_the_failure_and_makes_its_own_retry_hint(self):
+        worker = CodeWorker(WRONG, WRONG, WRONG, FIX)
+        with self.app(self.named("a", worker)) as app:
+            pid = self.start(app)
+            app.run(pid)
+            self.assertEqual(self.state(app)[0], "NEEDS_REVIEW")
+            task = project_status(app, pid)["tasks"][0]
+            last = task["rejected"][-1]
+            self.assertIn("expected 4 but got 3", last["explanation"])
+            self.assertIn("expected 4 but got 3", last["hint"])
+            app.retry(1)
+            hint = app.db.execute("SELECT hint FROM tasks WHERE id=1").fetchone()[0]
+            self.assertEqual(hint, last["hint"])
+        with self.app(self.named("a", worker)) as app:
+            app.run(pid)
+            self.assertEqual(self.state(app)[0], "COMMITTED")
+        self.assertIn(hint, worker.requests[3].context)
 
     def test_projects_from_before_this_choice(self):
         with self.app(self.named("a", CodeWorker(WRONG, WRONG), priority=5), self.named("b", CodeWorker(FIX))) as app:
