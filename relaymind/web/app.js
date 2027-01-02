@@ -190,6 +190,7 @@ const rejectionOutput = item => {
 };
 
 const rejectionText = item => {
+  if (item.explanation) return item.explanation;
   const output = rejectionOutput(item);
   return `${rejectionProblem(item)}${output ? ` — ${output}` : ""}`;
 };
@@ -226,7 +227,7 @@ function taskRow(task, project, numbers, work) {
     more.push(el("details", { dataset: { key: `rejected-${task.id}` } },
       el("summary", {}, `${count(task.rejected.length, "answer")} turned down`),
       el("ul", {}, task.rejected.map(item => el("li", {}, [
-        el("span", {}, `${service(item.provider)}: ${rejectionProblem(item)}`),
+        el("span", {}, `${service(item.provider)}: ${item.explanation ?? rejectionProblem(item)}`),
         item.output && el("pre", {}, item.output),
       ].filter(Boolean))))));
   }
@@ -853,9 +854,11 @@ async function useChat(task, project) {
 const link = (address, text) => el("a", { href: address, target: "_blank", rel: "noopener noreferrer" }, text);
 
 function retry(task, project) {
+  const suggested = task.rejected?.at(-1)?.hint ?? "";
   ask({ title: "Try this task again", text: task.kind === "goal" ? "Compare the whole result with your request" : task.kind === "plan" ? "Split the goal into tasks" : task.objective, button: "Try again",
-    fields: project.coding ? [{ name: "hint", label: "Hint for the AI", type: "textarea",
-      help: "Say what went wrong or how to do it. It goes to the AI services, so leave out anything secret." }] : [],
+    fields: project.coding ? [{ name: "hint", label: "Hint for the AI", type: "textarea", value: suggested,
+      help: suggested ? "Relay wrote this hint from the last failure. Change it or clear it if you want."
+        : "Say what went wrong or how to do it. It goes to the AI services, so leave out anything secret." }] : [],
     send: values => api(inFolder(`tasks/${task.id}/retry`), values) });
 }
 

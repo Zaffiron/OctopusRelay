@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import benchmark, goal, sandbox
+from . import benchmark, failures, goal, sandbox
 from .changes import MAX_REJECTED_CHANGES, STUCK_AFTER, ChangeError, apply_changes, on_top_of, parse_answer
 from .context import Context, looks_secret, without_secrets
 from .manual import CHAT, PERSON, answer_in, chat_route, prompt
@@ -308,11 +308,16 @@ class Controller:
         if task["state"] != "NEEDS_REVIEW":
             raise ValueError("Only a task that stopped after wrong answers can be tried again")
         hint = hint.strip()
+        project = self.project(task["project"])
+        if not hint and project["coding"]:
+            rejected = self.rejected(tid)
+            if rejected:
+                hint = failures.describe(rejected[-1])["hint"]
         if len(hint.encode()) > MAX_HINT_BYTES:
             raise ValueError(f"The hint is longer than {MAX_HINT_BYTES} bytes")
         if CREDENTIAL_MARKER.search(hint):
             raise ValueError("The hint looks like it contains a secret")
-        if hint and not self.project(task["project"])["coding"]:
+        if hint and not project["coding"]:
             raise ValueError("Only projects that change code can use a hint")
         with transaction(self.db):
             self.db.execute(

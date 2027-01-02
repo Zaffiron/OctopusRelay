@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, Request as HttpRequest, build_opener
 
-from . import account_checks, benchmark, coder, goal, local_server, outcomes
+from . import account_checks, benchmark, coder, failures, goal, local_server, outcomes
 from .controller import Coding, controller
 from .folders import browse, choose_in_window, has_folder_window, open_folder
 from .phone import Phone
@@ -70,6 +70,8 @@ def project_status(app, pid):
             "SELECT needs FROM dependencies WHERE task=? ORDER BY needs", (task["id"],))]
         if task["state"] == "NEEDS_REVIEW":
             task["rejected"] = app.rejected(task["id"])
+            for item in task["rejected"]:
+                item.update(failures.describe(item))
     accepted = {row["task"]: {"version": row["version"], "supervisor": row["supervisor"], "proposal": json.loads(row["proposal"])}
                 for row in app.db.execute("SELECT * FROM plans WHERE project=?", (pid,))}
     # The newest first. One without a supervisor is not decided yet.

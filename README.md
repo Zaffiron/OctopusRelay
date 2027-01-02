@@ -256,10 +256,17 @@ If the other model is busy or will be back within 10 minutes, the task waits for
 times in a row, the first model gets the third try. A different model is not always a better one, so this may not help either.
 [Your own AI chat](#use-your-own-ai-chat-or-approve-a-change-yourself) stays available for every open task, whatever you chose.
 
-When several wrong answers stop a task, the page now says what the last answer was turned down for directly in the
-note and on the task: a failed check with the useful end of its output, an answer that could not be applied, or
-the reviewer's summary and problems. That output is shortened and lines that look like secrets are removed. The
-full list of turned-down answers stays under "turned down".
+When several wrong answers stop a task, the page now explains the last failure directly in the note and on the
+task. A failed check names the failing test, what was expected and what happened, and the source line where it
+went wrong, for example: "Test `test_subprocess_graphics_play` failed: expected 0 but got 1, because the program
+tried to read another input line after the test's input had ended (EOFError at `wasd_dungeon.py:221`)." An answer
+that could not be applied or a reviewer's summary and problems are explained the same way. The output is
+shortened and lines that look like secrets are removed; the full list of turned-down answers stays under
+"turned down".
+
+**Try again** fills the hint box from that failure automatically, for example telling the next model to treat
+end of input as quit and exit cleanly instead of letting `input()` raise `EOFError`. You can edit or clear the
+hint, or call retry without one and Relay writes the same hint itself.
 
 ### Use your own AI chat, or approve a change yourself
 
