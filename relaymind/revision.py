@@ -258,7 +258,8 @@ def remaining(app, task):
         wrong = app.rejected(tid)
         if wrong:
             review = wrong[-1]["review"]
-            said = review["summary"] if review and review["verdict"] == "reject" else wrong[-1]["result"]
+            said = review["summary"] if review and review["verdict"] == "reject" else (
+                wrong[-1]["result"] or wrong[-1]["status"])
             line += f"\n  {len(wrong)} wrong answers so far. The last problem: {said[:SHOWN_CHARACTERS]}"
         open_.append(line)
     if not done and not open_:

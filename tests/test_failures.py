@@ -81,6 +81,60 @@ class FailureExplanationTests(unittest.TestCase):
             self.assertIn(word, explained["explanation"])
             self.assertIn(word, explained["hint"])
 
+    def test_explains_pytest_node_compiler_and_python_traceback_failures(self):
+        pytest_output = """
+=========================== FAILURES ===========================
+_____________________________ test_double ______________________________
+    def test_double():
+>       assert double(2) == 4
+E       assert 3 == 4
+E        +  where 3 = double(2)
+
+test_calc.py:5: AssertionError
+=========================== short test summary info ============================
+FAILED test_calc.py::test_double - assert 3 == 4
+1 failed in 0.12s
+"""
+        tested = describe({"status": "CHECK_FAILED", "result": "failed", "output": pytest_output})
+        self.assertIn("Test test_double failed: expected 4 but got 3", tested["explanation"])
+        self.assertIn("test_calc.py:5", tested["explanation"])
+        self.assertIn("expected 4 but got 3", tested["hint"])
+        node_output = """
+✖ double (1.2ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  3 !== 4
+
+      at Context.<anonymous> (test/calc.test.js:12:15)
+"""
+        node = describe({"status": "CHECK_FAILED", "result": "failed", "output": node_output})
+        self.assertIn("Test double failed: expected 4 but got 3", node["explanation"])
+        self.assertIn("calc.test.js:12", node["explanation"])
+        compiler = describe({"status": "CHECK_FAILED", "result": "failed",
+                             "output": "src/main.c:12:5: error: 'x' undeclared (first use in this function)\n"})
+        self.assertIn("main.c:12:5", compiler["explanation"])
+        self.assertIn("'x' undeclared", compiler["explanation"])
+        self.assertIn("main.c:12:5", compiler["hint"])
+        for kind, message, hint in (
+                ("ModuleNotFoundError", "No module named 'missing'", "missing module or import"),
+                ("SyntaxError", "invalid syntax", "syntax error")):
+            trace = ('Traceback (most recent call last):\n  File "app.py", line 2\n    import missing\n'
+                     f'{kind}: {message}\n')
+            result = describe({"status": "CHECK_FAILED", "result": "failed", "output": trace})
+            self.assertIn(kind, result["explanation"])
+            self.assertIn(hint, result["hint"])
+
+    def test_explains_turned_down_plan_review_and_goal_answers(self):
+        plan = describe({"status": "INVALID_PROPOSAL", "result": None, "reason": "proposal_wrong_fields"})
+        self.assertIn("plan answer did not have the required fields", plan["explanation"])
+        self.assertIn("plan_version", plan["hint"])
+        review = describe({"status": "INVALID_REVIEW", "result": None, "reason": "review_contradicts_itself"})
+        self.assertIn("contradicted", review["explanation"])
+        self.assertIn("problems list", review["hint"])
+        goal = describe({"status": "INVALID_CHECK", "result": None, "reason": "answer_not_json"})
+        self.assertIn("not one complete JSON object", goal["explanation"])
+        self.assertIn("JSON object", goal["hint"])
+
     def test_output_is_secret_filtered_and_generic_failures_still_say_something(self):
         output = ("password = 'abcdefgh12345'\n" + "AssertionError: 3 != 4\n")
         result = describe({"status": "CHECK_FAILED", "result": "failed", "output": output})

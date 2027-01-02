@@ -259,14 +259,16 @@ times in a row, the first model gets the third try. A different model is not alw
 When several wrong answers stop a task, the page now explains the last failure directly in the note and on the
 task. A failed check names the failing test, what was expected and what happened, and the source line where it
 went wrong, for example: "Test `test_subprocess_graphics_play` failed: expected 0 but got 1, because the program
-tried to read another input line after the test's input had ended (EOFError at `wasd_dungeon.py:221`)." An answer
-that could not be applied or a reviewer's summary and problems are explained the same way. The output is
-shortened and lines that look like secrets are removed; the full list of turned-down answers stays under
-"turned down".
+tried to read another input line after the test's input had ended (EOFError at `wasd_dungeon.py:221`)." It reads
+Python `unittest` and `pytest`, Node/Jest tests, Python tracebacks (including import and syntax errors), and
+compiler/lint locations. Unusable answers, unreadable plans, reviews and goal comparisons, and reviewer rejections
+are explained the same way: for example a plan with wrong fields tells the next model the required shape. The
+output is shortened and lines that look like secrets are removed; the full list of turned-down answers stays
+under "turned down".
 
 **Try again** fills the hint box from that failure automatically, for example telling the next model to treat
-end of input as quit and exit cleanly instead of letting `input()` raise `EOFError`. You can edit or clear the
-hint, or call retry without one and Relay writes the same hint itself.
+end of input as quit and exit cleanly instead of letting `input()` raise `EOFError`, or which fields a plan JSON
+must have. You can edit or clear the hint, or call retry without one and Relay writes the same hint itself.
 
 ### Use your own AI chat, or approve a change yourself
 

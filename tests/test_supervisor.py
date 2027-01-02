@@ -172,6 +172,23 @@ class SupervisedPlanTests(unittest.TestCase):
             app.run(pid)
             self.assertEqual(supervisor.planned, 4)
 
+    def test_stopped_plan_explains_its_rejected_answers_and_writes_a_hint(self):
+        from relaymind.dashboard import project_status
+        supervisor = Supervisor(*[b"{}"] * 3, proposal())
+        with self.app(self.route("bad", supervisor)) as app:
+            pid = self.start(app)
+            for _ in range(5):
+                app.run(pid)
+            task = project_status(app, pid)["tasks"][0]
+            self.assertEqual(task["state"], "NEEDS_REVIEW")
+            last = task["rejected"][-1]
+            self.assertEqual(last["status"], "INVALID_PROPOSAL")
+            self.assertIn("plan answer did not have the required fields", last["explanation"])
+            self.assertIn("plan_version", last["hint"])
+            app.retry(1)
+            hint = app.db.execute("SELECT hint FROM tasks WHERE id=1").fetchone()[0]
+            self.assertEqual(hint, last["hint"])
+
     def test_kill_during_planning_leaves_one_accepted_plan(self):
         def kill():
             os.kill(os.getpid(), signal.SIGKILL)
