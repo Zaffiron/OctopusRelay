@@ -25,6 +25,8 @@ from .supervisor import (MAX_INVALID_DECISIONS, MAX_PROPOSALS, MAX_REJECTED_PROP
 
 # Enough of a check's output to show with its commit. The checks table keeps all that came back.
 EVIDENCE_CHARACTERS = 2000
+# A short, secret-filtered end of a failed answer's check output for the task page.
+FAILURE_OUTPUT_CHARACTERS = 1200
 OTHER_TASK_CHARACTERS = 120
 MAX_HINT_BYTES = 2000
 CODE_PLAN_RULES = (
@@ -786,10 +788,17 @@ class Controller:
     def rejected(self, tid):
         """What happened to each wrong change of a task, for the person who has to step in."""
         rows = self.db.execute(
-            """SELECT attempts.status, provider, checks.status AS result, checks.revision, review FROM attempts
-               JOIN checks ON checks.attempt=attempts.id LEFT JOIN reviews ON reviews.candidate=attempts.id
+            """SELECT attempts.status, provider, checks.status AS result, checks.revision, checks.output, review
+               FROM attempts JOIN checks ON checks.attempt=attempts.id LEFT JOIN reviews ON reviews.candidate=attempts.id
                WHERE task=? AND attempts.status!='COMMITTED' ORDER BY attempts.id""", (tid,))
-        return [{**row, "review": json.loads(row["review"]) if row["review"] else None} for row in rows]
+        found = []
+        for row in rows:
+            item = {key: row[key] for key in ("status", "provider", "result", "revision")}
+            output = (row["output"] or b"").decode(errors="replace")
+            item["output"] = without_secrets(output[-FAILURE_OUTPUT_CHARACTERS:])[-FAILURE_OUTPUT_CHARACTERS:]
+            item["review"] = json.loads(row["review"]) if row["review"] else None
+            found.append(item)
+        return found
 
     def _review_change(self, task, project, coding, excluded, candidate):
         base = self.repo.head(candidate["revision"] + "^")

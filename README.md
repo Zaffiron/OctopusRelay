@@ -256,6 +256,11 @@ If the other model is busy or will be back within 10 minutes, the task waits for
 times in a row, the first model gets the third try. A different model is not always a better one, so this may not help either.
 [Your own AI chat](#use-your-own-ai-chat-or-approve-a-change-yourself) stays available for every open task, whatever you chose.
 
+When several wrong answers stop a task, the page now says what the last answer was turned down for directly in the
+note and on the task: a failed check with the useful end of its output, an answer that could not be applied, or
+the reviewer's summary and problems. That output is shortened and lines that look like secrets are removed. The
+full list of turned-down answers stays under "turned down".
+
 ### Use your own AI chat, or approve a change yourself
 
 The page has two more buttons on a task. Both work without any AI service set up, as long as the project was
