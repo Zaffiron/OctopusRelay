@@ -21,9 +21,11 @@ def chat_route(model):
     return CHAT + model
 
 
-def prompt(objective, context):
+def prompt(objective, context, notes=""):
     text = f"{CODE_MESSAGE}\n\nPut the JSON object in one code block.\n\n=== The task ===\n{objective}\n\n"
-    return text + context.text(MAX_PROMPT_BYTES - len(text.encode()))
+    if notes:
+        text += notes.rstrip() + "\n\n"
+    return text + context.text(max(0, MAX_PROMPT_BYTES - len(text.encode())))
 
 
 def answer_in(text):

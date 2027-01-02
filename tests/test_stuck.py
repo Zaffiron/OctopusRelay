@@ -206,6 +206,36 @@ class StuckTests(CodingCase):
             self.assertEqual(self.state(app)[0], "COMMITTED")
         self.assertIn(hint, worker.requests[3].context)
 
+    def test_runner_auto_retries_once_with_the_generated_hint(self):
+        from relaymind.runner import run_project
+        worker = CodeWorker(*[WRONG] * 6)
+        route = self.named("a", worker)
+        with self.app(route) as app:
+            pid = self.start(app)
+        with patch("relaymind.runner.controller", side_effect=lambda directory, routes: self.app(*routes)):
+            run_project(self.repo, pid, (route,))
+        with self.app(route) as app:
+            task = dict(app.db.execute("SELECT state, auto_tries, hint FROM tasks WHERE id=1").fetchone())
+            self.assertEqual((task["state"], task["auto_tries"]), ("NEEDS_REVIEW", 1))
+            self.assertIn("expected 4 but got 3", task["hint"])
+            self.assertEqual(app.db.execute(
+                "SELECT count(*) FROM events WHERE type='QUEUED' AND payload LIKE '%auto_retry%'").fetchone()[0], 1)
+        self.assertEqual(len(worker.requests), 6)
+        self.assertIn("The person in charge says this about the task: " + task["hint"], worker.requests[3].context)
+
+    def test_runner_does_not_auto_retry_when_the_person_asked_to_take_it(self):
+        from relaymind.runner import run_project
+        worker = CodeWorker(WRONG, WRONG)
+        route = self.named("a", worker)
+        with self.app(route) as app:
+            pid = self.start(app, stuck="ask")
+        with patch("relaymind.runner.controller", side_effect=lambda directory, routes: self.app(*routes)):
+            run_project(self.repo, pid, (route,))
+        with self.app(route) as app:
+            task = dict(app.db.execute("SELECT state, auto_tries FROM tasks WHERE id=1").fetchone())
+        self.assertEqual((task["state"], task["auto_tries"]), ("NEEDS_REVIEW", 0))
+        self.assertEqual(len(worker.requests), 2)
+
     def test_projects_from_before_this_choice(self):
         with self.app(self.named("a", CodeWorker(WRONG, WRONG), priority=5), self.named("b", CodeWorker(FIX))) as app:
             pid = self.start(app)

@@ -269,6 +269,11 @@ under "turned down".
 **Try again** fills the hint box from that failure automatically, for example telling the next model to treat
 end of input as quit and exit cleanly instead of letting `input()` raise `EOFError`, or which fields a plan JSON
 must have. You can edit or clear the hint, or call retry without one and Relay writes the same hint itself.
+When a task stops after wrong answers and the project uses the default "a different AI model takes over" choice,
+Relay automatically gives it one more cycle with that generated hint before stopping for you (projects set to
+"Stop, so that I can use your own AI chat" do not auto-retry). The same explanation and hint appear in **Use your
+own AI chat**: the prompt to copy includes why the last answer was refused and how to repair it, and a wrong
+answer pasted back is reported with the same explanation, hint and check output.
 
 ### Use your own AI chat, or approve a change yourself
 

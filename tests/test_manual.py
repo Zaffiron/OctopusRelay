@@ -49,9 +49,16 @@ class ManualTests(CodingCase):
             self.assertEqual(self.states(app), ["MANUAL"])
             app.run(pid)  # Nobody else works on it meanwhile.
             self.assertEqual((self.states(app), reviewer.requests), (["MANUAL"], []))
-            self.assertIn("AssertionError", app.take_answer(1, "My model", json.dumps(WRONG)))
+            wrong = app.take_answer(1, "My model", json.dumps(WRONG))
+            self.assertIn("AssertionError", wrong)
+            self.assertIn("Why this answer was refused", wrong)
+            self.assertIn("Hint for the repair", wrong)
             self.assertIn("not one complete JSON", app.take_answer(1, "My model", "sorry"))
-            self.assertIn("not one complete JSON", app.hand_over(1))
+            prompt = app.hand_over(1)
+            self.assertIn("not one complete JSON", prompt)
+            self.assertIn("Why the last answer was refused", prompt)
+            self.assertIn("Hint for the repair", prompt)
+            self.assertLessEqual(len(prompt.encode()), MAX_PROMPT_BYTES)
             self.assertEqual(self.states(app), ["MANUAL"])
         with self.app(self.route("one", reviewer)) as app:
             self.assertIsNone(app.take_answer(1, "My model", f"Here:\n```\n{json.dumps(FIX)}\n```"))

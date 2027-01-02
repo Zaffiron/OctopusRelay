@@ -89,7 +89,7 @@ const REASONS = {
   answer_not_json: "the answer was cut off or not in the required format",
   rate_limited: "it reached its limit", transient_failure: "it did not answer",
 };
-Object.assign(REASONS, { plan_proposed: "it proposed a plan", tried_again: "you gave it new tries", given_back: "you gave it back to the AI services", goal_listed: "it wrote down what you asked for", result_tried: "it was tried out",
+Object.assign(REASONS, { plan_proposed: "it proposed a plan", tried_again: "you gave it new tries", auto_retry: "Relay tried again with a hint from the last failure", given_back: "you gave it back to the AI services", goal_listed: "it wrote down what you asked for", result_tried: "it was tried out",
   goal_not_met: "the result still lacks something you asked for", goal_check_wrong_fields: "the answer was not in the required format",
   find_not_found: "it wanted to replace text that is not in the file", timeout: "the check took too long", conflict: "it clashed with accepted work" });
 const reason = code => REASONS[code] ?? String(code).replaceAll("_", " ");
@@ -833,7 +833,7 @@ async function useChat(task, project) {
   update().catch(fail);
   let problem = "";
   const again = copyButton("Copy the problem for the AI", () =>
-    `Your change was checked and does not work yet:\n\n${problem.slice(-4000)}\n\nAnswer again with the complete JSON object, based on the original files.`);
+    `Your change was checked and does not work yet:\n\n${problem.slice(0, 4000)}\n\nAnswer again with the complete JSON object, based on the original files.`);
   again.hidden = true;
   ask({ title: "Use your own AI chat", button: "Check the answer",
     text: el("div", { className: "field" }, el("p", {}, "1. Copy the prompt into any AI chat. "
@@ -850,7 +850,7 @@ async function useChat(task, project) {
       if (result.problem === undefined) return;
       problem = result.problem;
       again.hidden = false;
-      throw new Error(`The answer does not work yet. ${problem.slice(-1500)}`);
+      throw new Error(`The answer does not work yet. ${problem.slice(0, 1800)}`);
     } });
 }
 

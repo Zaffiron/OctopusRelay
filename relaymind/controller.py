@@ -29,6 +29,8 @@ EVIDENCE_CHARACTERS = 2000
 FAILURE_OUTPUT_CHARACTERS = 1200
 OTHER_TASK_CHARACTERS = 120
 MAX_HINT_BYTES = 2000
+# Automatic repair attempts given to a task that stops after wrong answers, each with Relay's hint.
+AUTO_RETRIES = 1
 CODE_PLAN_RULES = (
     "The tasks are changes to the Git repository described below. Every task must leave the check "
     "command passing, so put new code and its tests in the same task. The controller runs the check "
@@ -324,10 +326,48 @@ class Controller:
             raise ValueError("Only projects that change code can use a hint")
         with transaction(self.db):
             self.db.execute(
-                """UPDATE tasks SET hint=?, tries_after=(SELECT coalesce(max(id), 0) FROM attempts WHERE task=tasks.id)
+                """UPDATE tasks SET hint=?, auto_tries=0,
+                          tries_after=(SELECT coalesce(max(id), 0) FROM attempts WHERE task=tasks.id)
                    WHERE id=?""", (hint, tid))
             self.transition(dict(task), "QUEUED", update_attempt=False, reason="tried_again")
         return task["project"]
+
+    def auto_retry(self, pid):
+        """Give stopped tasks one more try with the hint Relay wrote from the failure, up to AUTO_RETRIES."""
+        project = self.project(pid)
+        if project["paused"]:
+            return False
+        if project["coding"] and Coding(**json.loads(project["coding"])).stuck == "ask":
+            return False  # The person asked to take stopped tasks themselves.
+        retried = False
+        with transaction(self.db):
+            stopped = [dict(row) for row in self.db.execute(
+                "SELECT * FROM tasks WHERE project=? AND state='NEEDS_REVIEW' AND auto_tries<?",
+                (pid, AUTO_RETRIES))]
+            for task in stopped:
+                event_row = self.db.execute(
+                    "SELECT payload FROM events WHERE type='NEEDS_REVIEW' AND payload LIKE ? ORDER BY seq DESC LIMIT 1",
+                    (f'%"task": {task["id"]},%',)).fetchone()
+                if event_row:
+                    try:
+                        if json.loads(event_row[0]).get("reason") == "goal_not_met":
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                rejected = self.rejected(task["id"])
+                if not rejected:
+                    continue
+                hint = failures.describe(rejected[-1])["hint"]
+                if not hint or len(hint.encode()) > MAX_HINT_BYTES or CREDENTIAL_MARKER.search(hint):
+                    continue
+                self.db.execute(
+                    """UPDATE tasks SET hint=?, auto_tries=auto_tries+1,
+                              tries_after=(SELECT coalesce(max(id), 0) FROM attempts WHERE task=tasks.id)
+                       WHERE id=?""", (hint, task["id"]))
+                current = dict(self.db.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone())
+                self.transition(current, "QUEUED", update_attempt=False, reason="auto_retry")
+                retried = True
+        return retried
 
     def transition(self, task, state, *, attempt_status=None, update_attempt=True, **details):
         key = (task["id"], task["fence"])
@@ -717,7 +757,13 @@ class Controller:
         _, context = self._coding_context(task, base, project, coding,
                                           rules=[*coding.rules(), *goal.as_rule(self.db, project["id"])])
         self._add_feedback(task, context)
-        return prompt(task["objective"], context)
+        notes = ""
+        rejected = self.rejected(tid)
+        if rejected:
+            described = failures.describe(rejected[-1])
+            notes = (f"Why the last answer was refused:\n{described['explanation']}\n\n"
+                     f"Hint for the repair:\n{described['hint']}")
+        return prompt(task["objective"], context, notes)
 
     def give_back(self, tid):
         task, *_ = self._coding_task(tid)
@@ -746,7 +792,14 @@ class Controller:
             passed = status == "CHECKED"
             self.transition(task, "QUEUED" if passed else "MANUAL", attempt_status=status, provider=route, attempt=attempt,
                             reason="check_passed" if passed else result["status"], revision=result["revision"])
-        return None if passed else result["output"].decode(errors="replace")
+        if passed:
+            return None
+        output = result["output"].decode(errors="replace")
+        described = failures.describe({"status": status, "result": result["status"], "output": output})
+        detail = f"Why this answer was refused:\n{described['explanation']}\n\nHint for the repair:\n{described['hint']}"
+        if output.strip():
+            detail += "\n\nCheck output:\n" + output[-FAILURE_OUTPUT_CHARACTERS:]
+        return detail
 
     def waiting_change(self, tid):
         """The change of a task that waits for a review: its revision and its text."""
