@@ -829,6 +829,7 @@ class ProviderTests(DashboardCase):
         self.assertEqual(len(checks["providers"]), len(PROVIDERS))
         found = {route["provider"]: route for route in data["providers"]}
         self.assertEqual(data["outcomes"]["min_samples"], 20)
+        self.assertIsInstance(data["outcomes"]["suggestions"], list)
         work = data["outcomes"]["routes"]["used/local/echo"]["work"]
         self.assertEqual((work["decided"], work["successes"], work["failures"], work["enough"]), (1, 1, 0, False))
         self.assertEqual(data["outcomes"]["routes"]["refused/local/echo"]["work"]["not_answered_by_reason"],
