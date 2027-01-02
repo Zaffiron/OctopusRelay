@@ -312,8 +312,13 @@ shown separately as "No answer" because they do not show that a model is worse a
 A success rate and a 95% confidence range appear only after 20 judged answers for that service and kind, pooled
 across all folders. Before that the page shows how many answers worked and how many more are needed. The
 controlled comparison exercises are left out of this history. Each repository keeps its own raw records, and the
-page combines them without copying them. Nothing is routed differently by these statistics yet; set priorities by
-hand.
+page combines them without copying them.
+
+Under **Suggested priority changes** Relay compares those records. It suggests raising a service's priority only
+when both services have enough judged answers for a task, their 95% ranges do not overlap, another task does not
+clearly favor the other direction, and the current priority puts the stronger service behind. Each suggestion
+shows the exact priority change and the statistics behind it: successes, answers judged, rate, confidence range
+and failure breakdown for both services. Nothing is changed automatically; use Change on the service if you agree.
 
 ### Several tasks at the same time
 

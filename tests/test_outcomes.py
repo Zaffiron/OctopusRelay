@@ -177,6 +177,83 @@ class OutcomeTests(RepositoryCase):
         self.assertEqual((pooled["low"], pooled["high"]), (round(low, 4), round(high, 4)))
         self.assertEqual(outcomes.combine([]), {"min_samples": 20, "confidence": 95.0, "routes": {}})
 
+    def test_suggests_a_priority_raise_with_the_statistics_behind_it(self):
+        with self.app() as app:
+            pid = self.project(app)
+            tid = self.task(app, pid)
+            for _ in range(20):
+                self.attempt(app, tid, "a/local/echo", "COMMITTED", kind="code")
+            for number in range(20):
+                self.attempt(app, tid, "b/local/echo", "COMMITTED" if number < 5 else "CHECK_FAILED",
+                             kind="code", check="failed" if number % 2 else "timeout" if number >= 5 else None)
+            summary = outcomes.summary(app)
+        result = outcomes.suggestions(summary, {"a/local/echo": 10, "b/local/echo": 20})
+        self.assertEqual(len(result), 1)
+        found = result[0]
+        self.assertEqual((found["route"], found["against"], found["from"], found["to"], found["against_priority"]),
+                         ("a/local/echo", "b/local/echo", 10, 21, 20))
+        evidence = found["evidence"][0]
+        self.assertEqual(evidence["skill"], "code")
+        self.assertEqual((evidence["better"]["successes"], evidence["better"]["decided"],
+                          evidence["better"]["success_rate"], evidence["better"]["enough"]),
+                         (20, 20, 1.0, True))
+        self.assertEqual((evidence["worse"]["successes"], evidence["worse"]["decided"],
+                          evidence["worse"]["failures_by_reason"]),
+                         (5, 20, {"check_failed": 8, "timeout": 7}))
+        self.assertEqual(evidence["better"]["not_answered_by_reason"], {})
+        self.assertLess(evidence["worse"]["high"], evidence["better"]["low"])
+
+    def test_no_suggestion_when_samples_are_small_overlapping_or_already_ordered(self):
+        with self.app() as app:
+            pid = self.project(app)
+            tid = self.task(app, pid)
+            for _ in range(10):
+                self.attempt(app, tid, "small-a/local/echo", "COMMITTED", kind="code")
+                self.attempt(app, tid, "small-b/local/echo", "CHECK_FAILED", kind="code", check="failed")
+            for _ in range(20):
+                self.attempt(app, tid, "over-a/local/echo", "COMMITTED", kind="code")
+                self.attempt(app, tid, "over-b/local/echo", "COMMITTED" if _ < 15 else "CHECK_FAILED",
+                             kind="code", check="failed")
+                self.attempt(app, tid, "clear-a/local/echo", "COMMITTED", kind="code")
+                self.attempt(app, tid, "clear-b/local/echo", "COMMITTED" if _ < 5 else "CHECK_FAILED",
+                             kind="code", check="failed")
+            summary = outcomes.summary(app)
+        self.assertEqual(outcomes.suggestions(summary, {"small-a/local/echo": 10, "small-b/local/echo": 20}), [])
+        self.assertEqual(outcomes.suggestions(summary, {"over-a/local/echo": 10, "over-b/local/echo": 20}), [])
+        # Clear difference, but a is already first.
+        self.assertEqual(outcomes.suggestions(summary, {"clear-a/local/echo": 20, "clear-b/local/echo": 20}), [])
+        self.assertEqual(outcomes.suggestions(summary, {"clear-a/local/echo": 30, "clear-b/local/echo": 20}), [])
+        self.assertEqual([(x["route"], x["to"]) for x in outcomes.suggestions(
+            summary, {"clear-a/local/echo": 10, "clear-b/local/echo": 20})], [("clear-a/local/echo", 21)])
+
+    def test_conflicting_skills_do_not_produce_a_priority_suggestion(self):
+        with self.app() as app:
+            pid = self.project(app)
+            tid = self.task(app, pid)
+            for _ in range(20):
+                self.attempt(app, tid, "a/local/echo", "COMMITTED", kind="code")
+                self.attempt(app, tid, "a/local/echo", "INVALID_REVIEW", kind="review")
+                self.attempt(app, tid, "b/local/echo", "CHECK_FAILED", kind="code", check="failed")
+                self.attempt(app, tid, "b/local/echo", "REVIEWED", kind="review")
+            summary = outcomes.summary(app)
+        self.assertEqual(outcomes.suggestions(summary, {"a/local/echo": 10, "b/local/echo": 20}), [])
+
+    def test_equal_priority_tie_uses_alphabetical_order_for_suggestions(self):
+        with self.app() as app:
+            pid = self.project(app)
+            tid = self.task(app, pid)
+            for _ in range(20):
+                self.attempt(app, tid, "a/local/echo", "COMMITTED", kind="code")
+                self.attempt(app, tid, "b/local/echo", "CHECK_FAILED", kind="code", check="failed")
+                self.attempt(app, tid, "z/local/echo", "COMMITTED", kind="code")
+                self.attempt(app, tid, "y/local/echo", "CHECK_FAILED", kind="code", check="failed")
+            summary = outcomes.summary(app)
+        self.assertEqual(outcomes.suggestions(summary, {"a/local/echo": 10, "b/local/echo": 10}), [])
+        self.assertEqual(outcomes.suggestions(summary, {"b/local/echo": 20, "a/local/echo": 20}), [])
+        found = outcomes.suggestions(summary, {"z/local/echo": 10, "y/local/echo": 10})
+        self.assertEqual([(x["route"], x["against"], x["to"]) for x in found],
+                         [("z/local/echo", "y/local/echo", 11)])
+
     def test_version_8_database_is_upgraded_with_attempt_kinds(self):
         path = Path(self.repo, "old.db")
         db = sqlite3.connect(path)

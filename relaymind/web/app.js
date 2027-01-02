@@ -526,7 +526,7 @@ function accountChecksSection(checks) {
 const providerPage = ({ providers, comparison, record, outcomes, account_checks }) => providers.length ? [coderOffer(providers), addButton(),
   el("p", { className: "wide quiet" }, "Quotas are the limits in your configuration, minus what this repository used. "
     + "Use elsewhere is not counted."), byTier(providers), comparePage(providers, comparison, record),
-  historyPage(providers, outcomes), accountChecksSection(account_checks),
+  historyPage(providers, outcomes), suggestionsPage(outcomes), accountChecksSection(account_checks),
 ] : [el("p", { className: "wide" }, "No AI services yet. A project needs at least two different models: one writes and another reviews."), coderOffer(providers), addButton(), accountChecksSection(account_checks)];
 
 const RESULTS = { right_verdict: "judged correctly", missed_fault: "missed the fault", false_alarm: "saw a fault where there is none",
@@ -623,6 +623,31 @@ function historyPage(providers, outcomes) {
     rows.length ? el("table", {},
       el("thead", {}, el("tr", {}, ["Model", "What", "Result", "Failure log"].map(text => el("th", { scope: "col" }, text)))),
       el("tbody", {}, rows)) : el("p", { className: "quiet" }, "No AI task has been tried in your folders yet."));
+}
+
+const evidenceText = stat => {
+  const parts = [`${stat.successes} of ${stat.decided} worked (${Math.round(stat.success_rate * 100)}%, `
+    + `95% range ${Math.round(stat.low * 100)}–${Math.round(stat.high * 100)}%)`];
+  const wrong = failureList(stat.failures_by_reason), silent = failureList(stat.not_answered_by_reason);
+  if (wrong) parts.push(`wrong answers: ${wrong}`);
+  if (silent) parts.push(`failures to answer: ${silent}`);
+  return parts.join("; ");
+};
+
+/** Priority changes supported by mature, non-overlapping track records. They are never applied by themselves. */
+function suggestionsPage(outcomes) {
+  const changes = outcomes?.suggestions ?? [];
+  return el("section", { className: "wide compare" }, el("h2", {}, "Suggested priority changes"),
+    el("p", { className: "quiet" }, "Based on the pooled track record. A change is suggested only when both AIs have "
+      + `${outcomes?.min_samples ?? 20} judged answers for that task, their ${outcomes?.confidence ?? 95}% ranges do `
+      + "not overlap, and another task does not clearly favor the other AI. Nothing is changed by itself."),
+    changes.length ? el("ul", { className: "rows" }, changes.map(item => el("li", {},
+      el("p", {}, "Set ", el("b", {}, service(item.route)), ` priority from ${item.from} to ${item.to}`
+        + `, ahead of ${service(item.against)} at ${item.against_priority}.`),
+      el("ul", { className: "points" }, item.evidence.flatMap(ev => [
+        el("li", {}, `${SKILL_NAMES[ev.skill]} — ${service(item.route)}: ${evidenceText(ev.better)}`),
+        el("li", {}, `${SKILL_NAMES[ev.skill]} — ${service(item.against)}: ${evidenceText(ev.worse)}`),
+      ]))))) : el("p", { className: "quiet" }, "No statistically clear priority change yet."));
 }
 
 async function act(button, path, body = {}) {

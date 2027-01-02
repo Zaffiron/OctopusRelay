@@ -167,3 +167,43 @@ def combine(summaries):
         for skill, stat in skills.items():
             _finish(stat, min_samples)
     return {"min_samples": min_samples, "confidence": confidence, "routes": routes}
+
+
+def _brief(stat):
+    keys = ("attempts", "decided", "successes", "failures", "not_answered", "success_rate", "low", "high",
+            "enough", "failures_by_reason", "not_answered_by_reason")
+    return {key: stat.get(key) for key in keys}
+
+
+def suggestions(summary, priorities):
+    """Suggest priority changes where two mature records clearly disagree with the current order.
+
+    A change is suggested only when both routes have enough judged answers for the skill, their 95% intervals
+    do not overlap, and another skill does not clearly point the other way. The page shows these; nothing is
+    changed automatically.
+    """
+    routes = summary.get("routes", {})
+    evidence = {}
+    for skill in SKILLS:
+        entries = [(route, stats[skill]) for route, stats in routes.items()
+                   if route in priorities and skill in stats and stats[skill].get("enough")]
+        for number, (better, better_stat) in enumerate(entries):
+            for worse, worse_stat in entries[number + 1:]:
+                if better_stat["low"] > worse_stat["high"]:
+                    evidence.setdefault((better, worse), {})[skill] = (better_stat, worse_stat)
+                elif worse_stat["low"] > better_stat["high"]:
+                    evidence.setdefault((worse, better), {})[skill] = (worse_stat, better_stat)
+    found = []
+    for (better, worse), by_skill in evidence.items():
+        if (worse, better) in evidence:
+            continue  # One is better at one thing and the other at another; priority cannot express that.
+        current, against = priorities[better], priorities[worse]
+        if current > against or current == against and better < worse:
+            continue  # Already ahead in the router's order.
+        found.append({
+            "route": better, "against": worse, "from": current, "to": against + 1,
+            "against_priority": against,
+            "evidence": [{"skill": skill, "better": _brief(better_stat), "worse": _brief(worse_stat)}
+                         for skill, (better_stat, worse_stat) in by_skill.items()],
+        })
+    return sorted(found, key=lambda item: (item["route"], item["against"]))
