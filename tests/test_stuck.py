@@ -174,6 +174,19 @@ class StuckTests(CodingCase):
             app.run(pid)
             self.assertEqual(self.state(app)[0], "COMMITTED")
 
+    def test_rejected_keeps_a_short_safe_output_excerpt_for_the_page(self):
+        with self.app(self.named("a", CodeWorker(WRONG, WRONG, WRONG))) as app:
+            app.run(self.start(app))
+            attempt = app.db.execute("SELECT attempt FROM checks ORDER BY attempt").fetchone()[0]
+            app.db.execute("UPDATE checks SET output=? WHERE attempt=?",
+                           (b"x" * 4000 + b"\npassword = 'abcdefgh12345'\nAssertionError: 3 != 4\n", attempt))
+            rejected = app.rejected(1)
+        output = rejected[0]["output"]
+        self.assertLessEqual(len(output), 1200)
+        self.assertIn("[line removed: it looks like a secret]", output)
+        self.assertIn("AssertionError: 3 != 4", output)
+        self.assertNotIn("abcdefgh12345", output)
+
     def test_projects_from_before_this_choice(self):
         with self.app(self.named("a", CodeWorker(WRONG, WRONG), priority=5), self.named("b", CodeWorker(FIX))) as app:
             pid = self.start(app)

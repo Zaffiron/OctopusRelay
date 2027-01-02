@@ -167,6 +167,33 @@ function graph(tasks, project, numbers) {
   return el("div", { className: "graph", tabIndex: 0, dataset: { key: "graph" } }, svg);
 }
 
+/** One short line naming what was wrong with an answer that was turned down. */
+const rejectionProblem = item => {
+  if (item.review?.verdict === "reject") {
+    const problems = (item.review.problems ?? []).map(problem => `${problem.path}: ${problem.problem}`).join("; ").slice(0, 240);
+    return `the reviewer said: ${item.review.summary.slice(0, 300)}${problems ? ` (${problems})` : ""}`;
+  }
+  if (item.status === "INVALID_CHANGE") return `the answer could not be applied: ${reason(item.result)}`;
+  if (item.status === "CHECK_FAILED") {
+    if (item.result === "timeout") return "the check timed out";
+    if (item.result === "memory") return "the check used too much memory";
+    return "the check failed";
+  }
+  return reason(item.result ?? item.status);
+};
+
+/** The last useful lines of the check output, kept short for the summary. */
+const rejectionOutput = item => {
+  const lines = String(item.output ?? "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const useful = lines.filter(line => /error|assert|fail|exception|traceback|not found|missing|invalid|unexpected|timed out|memory/i.test(line));
+  return (useful.length ? useful : lines).slice(-2).join(" — ").slice(-260);
+};
+
+const rejectionText = item => {
+  const output = rejectionOutput(item);
+  return `${rejectionProblem(item)}${output ? ` — ${output}` : ""}`;
+};
+
 function taskRow(task, project, numbers, work) {
   const replanning = work && project.replanning, newer = task.kind === "plan" && project.replanning;
   const [tone, , sentence] = taskState(task, project, numbers), more = [];
@@ -193,10 +220,16 @@ function taskRow(task, project, numbers, work) {
     newer && idle && action("keep", event => act(event.currentTarget, inFolder(`projects/${project.id}/keep`)), "Keep the old plan"),
   ].filter(Boolean);
   if (buttons.length) more.push(el("div", { className: "buttons" }, buttons));
-  if (task.rejected?.length) more.push(el("details", { dataset: { key: `rejected-${task.id}` } },
-    el("summary", {}, `${count(task.rejected.length, "answer")} turned down`),
-    el("ul", {}, task.rejected.map(item => el("li", {}, `${service(item.provider)}: `
-      + (item.review?.verdict === "reject" ? `the reviewer said: ${item.review.summary}` : reason(item.result)))))));
+  if (task.rejected?.length) {
+    const latest = task.rejected.at(-1);
+    more.push(el("p", { className: "note" }, `Last answer was turned down: ${rejectionText(latest)}`));
+    more.push(el("details", { dataset: { key: `rejected-${task.id}` } },
+      el("summary", {}, `${count(task.rejected.length, "answer")} turned down`),
+      el("ul", {}, task.rejected.map(item => el("li", {}, [
+        el("span", {}, `${service(item.provider)}: ${rejectionProblem(item)}`),
+        item.output && el("pre", {}, item.output),
+      ].filter(Boolean))))));
+  }
   return el("li", { className: "task" }, el("span", { className: "quiet" }, String(numbers.get(task.id) ?? "")),
     el("p", {}, task.kind === "goal" ? task.acceptance ? "Compare the whole result with your request" : "Write down what you asked for" : task.kind !== "plan" ? task.objective : newer ? `Make a new plan for the rest: ${task.acceptance}` : "Split the goal into tasks"),
     el("span", { className: `state ${tone}` }, sentence), more.length > 0 && el("div", { className: "more" }, more));
@@ -358,7 +391,10 @@ function projectPage(project) {
       : stuck.some(task => task.kind === "plan") ? "No usable plan came back after several tries. Try again, or create a new project with a clearer goal or your own steps."
       : stuck.includes(judging) ? project.goal_check ? "All tasks are done, but the result still lacks something you asked for. Read below what it is, then decide."
         : "All tasks are done, but no AI could compare the result with your request. Try again, or finish without this."
-      : `Stopped after several wrong answers: ${named(stuck.map(task => task.id), numbers)}. Read below what was turned down, then ${project.coding ? "use your own AI chat, or " : ""}try again${project.coding ? " with a hint" : ""}. The accepted work is kept.`),
+      : `Stopped after several wrong answers. ${stuck.map(task => {
+          const latest = task.rejected?.at(-1);
+          return latest ? `Task ${numbers.get(task.id) ?? task.id} (${service(latest.provider)}): ${rejectionText(latest)}` : `Task ${numbers.get(task.id) ?? task.id}`;
+        }).join("; ")}. The accepted work is kept. ${project.coding ? "Use your own AI chat, or try again with a hint." : "Try again."}`),
     work.length > 1 && el("section", {}, el("h2", {}, "Order of the tasks"), graph(work, project, numbers)),
     el("section", {}, el("h2", {}, "Tasks"), el("ol", { className: "rows" },
       judging && !judging.acceptance && taskRow(judging, project, numbers), planning && taskRow(planning, project, numbers),
