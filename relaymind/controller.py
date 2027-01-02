@@ -398,8 +398,9 @@ class Controller:
             failure = error if isinstance(error, ProviderError) else ProviderError()
             with transaction(self.db):
                 reason = self.router.failure(attempt, route, failure)
+                detail = {"detail": failure.reason} if getattr(failure, "reason", None) else {}
                 self.transition(task, "QUEUED", attempt_status=reason.upper(), reason=reason,
-                                provider=route.key, attempt=attempt)
+                                provider=route.key, attempt=attempt, **detail)
             return None
         with transaction(self.db):
             self.router.settle(attempt, result.usage)

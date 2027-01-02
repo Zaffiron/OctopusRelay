@@ -46,7 +46,8 @@ def entry():
 class Page:
     def __init__(self, *, quota=False, paid=False, stale=False, never_done=False, wrong_model=False,
                  blocked=False, redirect_to=None, redirect_after_click=None, paid_after=None,
-                 blocked_after=None, wrong_model_after=None, alert_after=None, popup_after=None):
+                 blocked_after=None, wrong_model_after=None, alert_after=None, popup_after=None,
+                 hidden_models=False, hidden_answers=False):
         self.url = config()["url"]
         self.now = 0
         self.sent = 0
@@ -54,6 +55,7 @@ class Page:
         self.alerts = {"dialog": False, "popup": False}
         self.quota, self.paid, self.stale = quota, paid, stale
         self.never_done, self.wrong_model, self.blocked = never_done, wrong_model, blocked
+        self.hidden_models, self.hidden_answers = hidden_models, hidden_answers
         self.redirect_to, self.redirect_after_click = redirect_to, redirect_after_click
         self.paid_after, self.blocked_after = paid_after, blocked_after
         self.wrong_model_after, self.alert_after, self.popup_after = wrong_model_after, alert_after, popup_after
@@ -72,6 +74,11 @@ class Page:
             self.alerts["popup"] = True
 
 
+class Hidden:
+    def is_visible(self):
+        return False
+
+
 class Locator:
     def __init__(self, page, selector):
         self.page, self.selector = page, selector
@@ -83,7 +90,12 @@ class Locator:
         return 1
 
     def all(self):
-        return [self] * self.count()
+        items = [self] * self.count()
+        if self.selector == "model" and self.page.hidden_models:
+            items.append(Hidden())
+        if self.selector == "answer" and self.page.hidden_answers and self.page.sent:
+            items.append(Hidden())
+        return items
 
     def is_visible(self):
         p = self.page
@@ -287,16 +299,36 @@ class BrowserWorkerTests(unittest.TestCase):
         self.assertEqual(page.sent, 1)
 
     def test_refuses_quota_paid_stale_wrong_model_and_login_before_submission(self):
-        for kwargs, status in [({"quota": True}, 429), ({"paid": True}, 402),
-                               ({"stale": True}, 403), ({"wrong_model": True}, 403),
-                               ({"blocked": True}, 403)]:
+        for kwargs, status, why in [({"quota": True}, 429, "quota_indicator"), ({"paid": True}, 402, "paid_indicator"),
+                                    ({"stale": True}, 403, "stale_answer"), ({"wrong_model": True}, 403, "model_label_mismatch"),
+                                    ({"blocked": True}, 403, "blocked_indicator")]:
             with self.subTest(kwargs=kwargs):
                 page = Page(**kwargs)
                 with self.assertRaises(Refused) as raised:
                     self.invoke_page(page)
-                self.assertEqual(raised.exception.status, status)
+                self.assertEqual((raised.exception.status, raised.exception.reason), (status, why))
                 self.assertEqual(page.sent, 0)
                 self.assertIsNone(page.prompt)
+
+    def test_hidden_copies_do_not_count_as_a_second_model_or_answer(self):
+        page = Page(hidden_models=True, hidden_answers=True)
+        self.assertEqual(self.invoke_page(page), "full response")
+        self.assertEqual(page.sent, 1)
+
+    def test_safety_refusals_name_the_check_that_failed(self):
+        for kwargs, why in [({"alert_after": 1}, "dialog"), ({"popup_after": 1}, "popup"),
+                            ({"wrong_model_after": 1}, "model_label_mismatch")]:
+            page = Page(**kwargs)
+            with self.subTest(kwargs=kwargs), self.assertRaises(Refused) as raised:
+                self.invoke_page(page)
+            self.assertEqual((raised.exception.status, raised.exception.safety, raised.exception.reason),
+                             (403, True, why))
+        page = Page()
+        context = SimpleNamespace(pages=[page, SimpleNamespace(close=lambda: None)])
+        with self.assertRaises(Refused) as raised:
+            ask(page, config(), "test prompt", clock=lambda: page.now, sleep=page.sleep,
+                alerts=page.alerts, context=context)
+        self.assertEqual(raised.exception.reason, "extra_window")
 
     def test_cross_origin_redirect_and_query_urls_are_refused(self):
         page = Page(redirect_to="https://evil.example/chat")
@@ -402,6 +434,14 @@ class BrowserWorkerTests(unittest.TestCase):
                 call_worker(config(), prompt="test")
         self.assertEqual(raised.exception.status, 429)
         self.assertIsNone(raised.exception.retry_after)
+        for raw, why in ((b'{"status":403,"safety":true,"reason":"model_label_mismatch"}', "model_label_mismatch"),
+                         (b'{"status":403,"safety":true,"reason":"page text with spaces"}', None)):
+            worker.stdout = raw
+            with patch("relaymind.browser_adapter.worker_command", return_value=["python", "worker.py"]), \
+                    patch("relaymind.browser_adapter.subprocess.run", return_value=worker):
+                with self.assertRaises(RouteSafetyError) as raised:
+                    call_worker(config(), prompt="test")
+            self.assertEqual(raised.exception.reason, why)
         with patch("relaymind.browser_adapter.worker_command", return_value=["python", "worker.py"]), \
                 patch("relaymind.browser_adapter.subprocess.run",
                       side_effect=subprocess.TimeoutExpired(["python", "worker.py"], 1)):

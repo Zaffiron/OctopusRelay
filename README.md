@@ -536,10 +536,14 @@ reliably, so token-based provider quotas are not supported. The context bound
 must be no larger than the conservative prompt limit. The completion setting
 bounds how much output Relay accepts, not how many tokens the site generates.
 The worker checks the origin, exact model, free status, and refusal indicators
-before submitting and during generation. It requires one new answer, positive
-completion evidence, no busy signal, and a stable answer for three seconds.
+before submitting and during generation. It requires one new visible answer,
+positive completion evidence, no busy signal, and a stable answer for three
+seconds; hidden or offscreen copies of an answer or model label are ignored.
 Timeouts never return an unfinished answer as completed work. An unknown quota
-reset parks the route until you use it again.
+reset parks the route until you use it again. A failed safety check keeps the
+short safe reason in the project event (for example a changed model label, an
+old answer, a popup, or a paid-plan indicator), and the route stays stopped until
+you choose **Use it again**.
 
 Each controller request starts a fresh chat so that unrelated projects cannot
 leak into each other. Follow-up work is sent as the next controller request with

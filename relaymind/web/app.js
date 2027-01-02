@@ -72,7 +72,17 @@ const REASONS = {
   private_data_terms_unverified: "its terms for private data are not reviewed",
   wrote_the_change: "it wrote the change itself", not_asked_again: "it is not asked again", request_exceeds_quota: "one request would exceed its quota",
   access_denied: "it refused the API key", billing_required: "it asked for payment",
-  route_safety_violation: "its answer did not match the reviewed free model",
+  route_safety_violation: "it failed a safety check",
+  model_label_mismatch: "the displayed model did not match the reviewed one", model_label_missing: "the reviewed model label was missing",
+  model_label_not_unique: "more than one model label was shown", free_indicator_missing: "the free-plan indicator was missing",
+  paid_indicator: "a paid-plan indicator was shown", origin_changed: "the page went to another origin",
+  dialog: "a browser dialog appeared", popup: "a popup window opened", extra_window: "an extra browser window was open",
+  stale_answer: "an old answer was already on the page", stale_completion: "the page was not a fresh conversation",
+  multiple_answers: "more than one answer appeared", composer_missing: "the chat input was missing",
+  quota_indicator: "a quota wall was shown", blocked_indicator: "a sign-in or block was shown",
+  answer_timeout: "the answer took too long", answer_too_large: "the answer was too large",
+  profile_busy: "the browser profile was already in use", browser_missing: "the browser was not found",
+  browser_unknown: "the browser choice was not known", browser_start_failed: "the browser did not start",
   rate_limit_reset_unknown: "it refused a request and did not say until when",
   no_eligible_route: "no AI service can take it now", check_passed: "the check passed", review_approved: "the reviewer approved",
   review_rejected: "the reviewer found a problem", failed: "the check failed", interrupted: "the run was interrupted",
@@ -208,7 +218,7 @@ const EVENTS = {
   MANUAL: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}` : "you took it to your own chat",
   COMMITTED: () => "done", NEEDS_REVIEW: p => `stopped and needs you: ${reason(p.reason)}`,
   RETRY_WAIT: p => `waits until ${when(p.retry_at)}`, BLOCKED: p => `blocked: ${reason(p.reason)}`,
-  QUEUED: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}` : p.reason && reason(p.reason),
+  QUEUED: p => p.provider ? `${service(p.provider)}: ${reason(p.reason)}${p.detail ? ` (${reason(p.detail)})` : ""}` : p.reason && reason(p.reason),
 };
 
 const missing = check => check.requirements.filter(item => !item.met);
